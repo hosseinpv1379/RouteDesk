@@ -2,6 +2,8 @@
 
 برنامهٔ ویندوز برای مسیریابی شخصی بازی‌ها و برنامه‌ها از طریق یک سرور WireGuard. RouteDesk از WireSock Secure Connect برای اتصال استفاده می‌کند. برای اتصال، فایل `.conf` یا متن پیکربندی سرور خودتان را لازم دارید.
 
+[دریافت آخرین نسخهٔ ویندوز](https://github.com/hosseinpv1379/RouteDesk/releases/latest) · [دسترسی به کد با مجوز MIT](LICENSE) · [English quick start](#quick-start)
+
 ## استفاده
 
 داشبورد اتصال، پروفایل انتخاب‌شده، نشانی خروجی تونل و تعداد مسیرها را کنار هم نشان می‌دهد. دکمهٔ اصلی با توجه به وضعیت، به انتخاب پروفایل، انتخاب برنامه‌ها، اتصال یا قطع اتصال هدایت می‌کند. پوستهٔ روشن و زبان انگلیسی از تنظیمات در دسترس‌اند.
@@ -21,9 +23,9 @@
 
 ## ساخت نسخه
 
-GitHub پس از هر پوش روی شاخهٔ `main` آزمون‌ها را اجرا می‌کند و فایل‌های مستقل ویندوز برای x64، ARM64 و x86 را می‌سازد. در صفحهٔ آخرین اجرای موفق، بستهٔ `RouteDesk-windows` را از بخش **Artifacts** بگیرید. این بسته سه فایل اجرایی و `SHA256SUMS.txt` را دارد. پوشهٔ محلی `product` با Git دنبال نمی‌شود. [ساخت‌های GitHub Actions](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml)
+GitHub پس از هر پوش روی شاخهٔ `main` آزمون‌ها را اجرا می‌کند و فایل‌های مستقل ویندوز برای x64، ARM64 و x86 را در **Artifacts** قرار می‌دهد. پوش یک تگ هم‌نام با نسخهٔ پروژه، مانند `v0.3.0`، همان فایل‌ها را در **Releases** منتشر می‌کند. پوشهٔ محلی `product` با Git دنبال نمی‌شود. [ساخت‌های GitHub Actions](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml) · [نسخه‌های منتشرشده](https://github.com/hosseinpv1379/RouteDesk/releases)
 
-با .NET 10 SDK و PowerShell 7.4 یا بالاتر، از ریشهٔ پروژه اجرا کنید.
+با نسخهٔ SDK تعیین‌شده در [global.json](global.json) و PowerShell 7.4 یا بالاتر، از ریشهٔ پروژه اجرا کنید.
 
 ```powershell
 dotnet run --project Tests/Tests.csproj -c Release
@@ -35,3 +37,15 @@ pwsh -NoProfile -File ./Build-Product.ps1
 برای ساخت نصب‌کنندهٔ اختیاری RouteDesk در ویندوز، پس از ساخت هر سه خروجی، `installer/RouteDesk.iss` را با Inno Setup کامپایل کنید. برای نسخهٔ امضاشده، فایل‌های اجرایی را پیش از ساخت نصب‌کننده امضا کنید، ابزار امضای `RouteDeskSign` را در Inno Setup پیکربندی کنید و هنگام کامپایل `/DUseSigning` را بدهید. حذف RouteDesk از این بسته، خود WireSock یا داده‌های پروفایل کاربر را حذف نمی‌کند.
 
 [آزمون‌های مستقل فاز صفر](Phase0/README.md) برای بررسی نصب روی ویندوز و مسیر واقعی ترافیک در دسترس‌اند.
+
+## مجوز
+
+کد و مستندات RouteDesk تحت [مجوز MIT](LICENSE) منتشر می‌شوند. مجوز و اطلاعیه‌های کتابخانه‌های همراه در [ThirdPartyNotices](ThirdPartyNotices) آمده‌اند. WireSock Secure Connect جداگانه با مجوز ناشر نصب می‌شود. [مجوز WireSock](https://wiresock.net/license/wiresock_eula)
+
+## Quick start
+
+1. Download the executable for your Windows architecture from [Releases](https://github.com/hosseinpv1379/RouteDesk/releases/latest). For most Intel and AMD PCs, choose `RouteDesk-win-x64.exe`.
+2. If WireSock is missing, put the official WireSock Secure Connect 3.8.2.1 installer beside RouteDesk. If Windows lacks .NET Desktop Runtime 10, place the 10.0.15 offline installer there as well. RouteDesk verifies both installers and asks before running them. [WireSock installer](https://wiresock.net/wiresock-secure-connect/download) · [.NET Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
+3. Import your WireGuard configuration, select the apps or folders to route, and connect. You can switch to English in Settings.
+
+RouteDesk source is [MIT licensed](LICENSE). WireSock is a separate component governed by its [publisher’s EULA](https://wiresock.net/license/wiresock_eula).
