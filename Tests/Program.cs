@@ -1,0 +1,213 @@
+using RouteDesk.Core;
+using RouteDesk.WireSock;
+using System.Net;
+using System.Security.Cryptography;
+
+string key = Convert.ToBase64String(Enumerable.Range(1, 32).Select(value => (byte)value).ToArray());
+string config = $"""
+    [Interface]
+    PrivateKey = {key}
+    Address = 10.1.2.3/32, fd00::2/128
+    PreUp = fixture command
+
+    [Peer]
+    PublicKey = {key}
+    AllowedIPs = 0.0.0.0/0, ::/0
+    Endpoint = [2001:db8::1]:51820
+    #@ws:DisallowedApps = old.exe
+    """;
+string[] paths = [@"C:\Games\آزمون پوشه", @"C:\Program Files\Example\app.exe"];
+var parsed = WireGuardConfig.Parse(config);
+Check(parsed.EndpointHost == "2001:db8::1" && parsed.InterfaceAddresses.Count == 2,
+    "Expose IPv6 endpoint and virtual adapter addresses without a key");
+Check(WireGuardConfig.Parse(config + "\n" + config[config.IndexOf("[Peer]")..].Replace("[2001:db8::1]", "vpn.example.test"))
+    .EndpointHost is null, "Leave RTT unavailable for different peer servers");
+Check(parsed.RemovedHooks && !parsed.Render().Contains("fixture command"), "Remove config hooks");
+Check(!parsed.Render().Contains("DisallowedApps"), "Discard imported split rules");
+Check(parsed.Render(SplitMode.Include, paths).Contains("#@ws:AllowedApps = " + string.Join(", ", paths)), "Include Persian and space paths");
+Check(parsed.Render(SplitMode.Exclude, paths).Contains("#@ws:DisallowedApps"), "Exclude mode");
+Check(!parsed.Render(SplitMode.Exclude, []).Contains("DisallowedApps"), "Allow empty exclude list");
+Reject(() => parsed.Render(SplitMode.Include, []), "NoPaths");
+Reject(() => parsed.Render(SplitMode.Include, [@"C:\Bad,Path"]), "BadPath");
+Reject(() => WireGuardConfig.Parse(config.Replace(key, "bad")), "BadKey");
+Reject(() => WireGuardConfig.Parse(config.Replace("fd00::2/128", "fd00::2/129")), "BadAddress");
+Reject(() => WireGuardConfig.Parse(config.Replace("51820", "0")), "BadEndpoint");
+Reject(() => WireGuardConfig.Parse(config.Replace("[Peer]", "[Unknown]")), "BadSection");
+
+var settingsPath = Path.Combine(Path.GetTempPath(), $"RouteDesk-test-{Guid.NewGuid():N}", "settings.json");
+try
+{
+    var store = new SettingsStore(settingsPath);
+    var profile = new Profile { Name = "آزمون", Paths = [.. paths], Mode = SplitMode.Exclude, ProtectedConfig = "ciphertext-fixture",
+        MeasuredTraffic = new TrafficAmount(1234, 5678) };
+    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile], KillSwitch = true, AutoConnect = true };
+    settings.ManagedProfiles.Add(profile.Id);
+    store.Save(settings);
+    var reloaded = store.Load();
+    Check(reloaded.SelectedId == profile.Id && reloaded.Profiles[0].Name == profile.Name &&
+        reloaded.Profiles[0].Paths.SequenceEqual(paths) && reloaded.Profiles[0].Mode == SplitMode.Exclude &&
+        reloaded.KillSwitch && reloaded.AutoConnect && reloaded.ManagedProfiles.Contains(profile.Id), "Reload profile, split rules and settings");
+    Check(!File.ReadAllText(settingsPath).Contains(key), "Settings schema only stores protected config");
+    Check(reloaded.Profiles[0].MeasuredTraffic == profile.MeasuredTraffic, "Restore recorded traffic totals");
+    settings.LightTheme = true;
+    store.Save(settings);
+    File.WriteAllText(settingsPath, "{broken");
+    Check(!store.Load().LightTheme, "Recover last valid backup");
+    store.Save(settings);
+    Check(store.Load().LightTheme, "Save after recovery");
+}
+finally { Directory.Delete(Path.GetDirectoryName(settingsPath)!, true); }
+
+Check(Cli.ParseStatus("Status: Connected\r\nExternal IP: 203.0.113.8").ExternalIp?.ToString() == "203.0.113.8", "Parse connected status and IP");
+Check(Cli.ParseStatus("NotConnected").Offline, "Distinguish NotConnected");
+Check(Cli.ParseStatus("Not connected\r\n").Offline, "Recognize the spaced offline message documented for newer versions");
+Check(Cli.ParseStatus("Status: Disconnected from home").Offline, "Read an offline state with a profile suffix");
+Check(Cli.ParseStatus("Connected\nDisconnected").State == TunnelState.Unknown, "Reject ambiguous status");
+Check(Cli.ParseStatus("WireSock says that it Connected").State == TunnelState.Unknown, "Reject log line as status");
+var fake = new FakeRunner();
+var cli = new Cli("fake-wiresock-connect-cli.exe", fake);
+await cli.Import("RouteDesk_test", @"C:\Test Configs\RouteDesk_test.conf");
+Check(fake.Commands[0].SequenceEqual(["import", @"C:\Test Configs\RouteDesk_test.conf"]), "Pass path as one argument");
+await cli.Connect("RouteDesk_test", true, true);
+Check(fake.Commands.Any(args => args.SequenceEqual(["connect", "RouteDesk_test", "-exit", "-network-lock", "on", "-lac"])),
+    "Pass documented connect flags and confirm status despite nonzero exit");
+await cli.Disconnect();
+Check((await cli.Status()).Offline, "Confirm disconnect");
+await cli.Delete("RouteDesk_test");
+Check(!await cli.HasProfile("RouteDesk_test"), "Confirm owned profile deletion");
+await cli.ResetNetworkLock();
+Check(fake.Commands.Last().SequenceEqual(["reset-network-lock"]), "Restore internet command");
+
+var meter = new TrafficMeasurement();
+Check(meter.Update(new("tun-a", new(1000, 2000), TimeSpan.Zero)).Rate is null,
+    "Baseline excludes counters from previous sessions");
+var sample = meter.Update(new("tun-a", new(1200, 2050), TimeSpan.FromSeconds(2)));
+Check(sample.Delta == new TrafficAmount(200, 50) && sample.Rate == new TrafficRate(800, 200),
+    "Compute independent rates using actual elapsed seconds");
+Check(meter.Update(null).Rate is null, "Clear live rate while adapter unavailable");
+sample = meter.Update(new("tun-a", new(1400, 2100), TimeSpan.FromSeconds(6)));
+Check(sample.Rate == new TrafficRate(400, 100) && meter.Total == new TrafficAmount(400, 100),
+    "Do not double count resumed samples after a read gap");
+Check(meter.Update(new("tun-a", new(1, 2), TimeSpan.FromSeconds(7))).Rate is null,
+    "Rebaseline a reset without counting fictitious traffic");
+Check(meter.Update(new("tun-b", new(70000, 80000), TimeSpan.FromSeconds(8))).Rate is null &&
+    meter.Total == new TrafficAmount(400, 100), "Never subtract counters across adapters");
+sample = meter.Update(new("tun-b", new(70000, 80000), TimeSpan.FromSeconds(9)));
+Check(sample.Rate == new TrafficRate(0, 0), "Report real zero for an idle tunnel");
+
+IPAddress tunnelIp = IPAddress.Parse("192.0.2.2");
+var physical = new TunnelAdapter("physical", "Ethernet", "Network Adapter", [tunnelIp]);
+var virtualTunnel = new TunnelAdapter("virtual", "RouteDesk_test", "WireSock Virtual Adapter", [tunnelIp]);
+Check(TunnelAdapterSelection.Find([physical], "RouteDesk_test", [tunnelIp], true) is null,
+    "Never report physical interface traffic as tunnel usage");
+Check(TunnelAdapterSelection.Find([physical, virtualTunnel], "RouteDesk_test", [tunnelIp], false) == virtualTunnel,
+    "Identify an owned tunnel from its profile name and address");
+var shared = virtualTunnel with { Name = "Local Area Connection" };
+Check(TunnelAdapterSelection.Find([physical, shared], "RouteDesk_test", [tunnelIp], true) == shared &&
+    TunnelAdapterSelection.Find([physical, shared], "RouteDesk_test", [tunnelIp], false) is null,
+    "Only allow a branded shared adapter when the mode is known");
+Check(TunnelAdapterSelection.Find([shared, shared with { Id = "ambiguous" }], "RouteDesk_test", [tunnelIp], true) is null,
+    "Refuse ambiguous virtual adapters");
+
+string installerDirectory = Directory.CreateTempSubdirectory("RouteDesk-packages-").FullName;
+try
+{
+    byte[] validInstaller = [0x4d, 0x5a, 0x01];
+    var release = new Release(Convert.ToHexString(SHA256.HashData(validInstaller)), validInstaller.Length);
+    string decoy = Path.Combine(installerDirectory, "wiresock-wrong.exe");
+    File.WriteAllBytes(decoy, [0x4d, 0x5a, 0x02]);
+    string nested = Directory.CreateDirectory(Path.Combine(installerDirectory, "nested")).FullName;
+    File.WriteAllBytes(Path.Combine(nested, "wiresock.exe"), validInstaller);
+    File.WriteAllBytes(Path.Combine(installerDirectory, "wiresock.zip"), validInstaller);
+    try
+    {
+        await InstallerPackage.Find(installerDirectory, release);
+        throw new InvalidOperationException("Expected no local installer.");
+    }
+    catch (WireSockException e) when (e.Message == "LocalInstallerMissing")
+    {
+        Check(true, "Ignore nonmatching, nested and non-EXE packages");
+    }
+    Check(!await InstallerPackage.Matches(decoy, release), "Reject a same-size package with the wrong SHA-256");
+    string matchingFile = Path.Combine(installerDirectory, "نسخهٔ محلی.EXE");
+    File.WriteAllBytes(matchingFile, validInstaller);
+    Check(await InstallerPackage.Find(installerDirectory, release) == matchingFile,
+        "Find the matching local EXE despite filename changes");
+    var runtime = new Release(Convert.ToHexString(SHA512.HashData(validInstaller)));
+    Check(await InstallerPackage.Find(installerDirectory, runtime, "DesktopRuntimeMissing") == matchingFile,
+        "Find the local Desktop Runtime by SHA-512 without a filename or size pin");
+}
+finally { Directory.Delete(installerDirectory, recursive: true); }
+
+List<string> installCalls = [];
+var installCode = await InstallerPackage.InstallApproved(
+    () => { installCalls.Add("desktop"); return Task.FromResult(0); },
+    () => { installCalls.Add("verify"); return true; },
+    () => { installCalls.Add("wiresock"); return Task.FromResult(0); });
+Check(installCode == 0 && installCalls.SequenceEqual(["desktop", "verify", "wiresock"]),
+    "Install Desktop Runtime before WireSock");
+installCalls.Clear();
+installCode = await InstallerPackage.InstallApproved(null, () => true,
+    () => { installCalls.Add("wiresock"); return Task.FromResult(0); });
+Check(installCode == 0 && installCalls.SequenceEqual(["wiresock"]), "Skip already installed Desktop Runtime");
+installCalls.Clear();
+installCode = await InstallerPackage.InstallApproved(() => Task.FromResult(3010), () => true,
+    () => { installCalls.Add("wiresock"); return Task.FromResult(0); });
+Check(installCode == 3010 && installCalls.Count == 0, "Defer WireSock when Desktop Runtime requires a reboot");
+try
+{
+    await InstallerPackage.InstallApproved(() => Task.FromResult(1603), () => true,
+        () => throw new InvalidOperationException("WireSock should not run after failed Desktop Runtime setup."));
+    throw new InvalidOperationException("Expected Desktop Runtime setup failure.");
+}
+catch (WireSockException e) when (e.Message == "RuntimeSetupFailed")
+{
+    Check(true, "Stop on failed Desktop Runtime setup");
+}
+try
+{
+    await InstallerPackage.InstallApproved(() => Task.FromResult(0), () => false,
+        () => throw new InvalidOperationException("WireSock should not run when Desktop Runtime is missing."));
+    throw new InvalidOperationException("Expected missing Desktop Runtime after setup.");
+}
+catch (WireSockException e) when (e.Message == "RuntimeSetupFailed")
+{
+    Check(true, "Verify Desktop Runtime after setup before launching WireSock");
+}
+
+static void Check(bool success, string name)
+{
+    if (!success) throw new InvalidOperationException(name);
+    Console.WriteLine($"PASS {name}");
+}
+
+static void Reject(Func<object> action, string error)
+{
+    try { action(); }
+    catch (ConfigException e) when (e.Message == error) { Check(true, error); return; }
+    throw new InvalidOperationException(error);
+}
+
+sealed class FakeRunner : IProcessRunner
+{
+    public List<string[]> Commands { get; } = [];
+    private bool imported;
+    private bool connected;
+    public Task<CommandResult> Run(string executable, IReadOnlyList<string> args, TimeSpan timeout,
+        string? installerForSignature = null)
+    {
+        Commands.Add([.. args]);
+        var result = args[0] switch
+        {
+            "status" => new(0, connected ? "Connection status: Connected" : "Status: Disconnected"),
+            "list" => new CommandResult(0, imported ? "Available profiles:\n - RouteDesk_test" : "No profiles"),
+            "import" => new(0, (imported = true).ToString()),
+            "connect" => new(19, (connected = true).ToString()),
+            "disconnect" => new(0, (connected = false).ToString()),
+            "delete" => new(0, (imported = false).ToString()),
+            "reset-network-lock" => new(0, "Reset complete"),
+            _ => new(1, "Unsupported command")
+        };
+        return Task.FromResult(result);
+    }
+}

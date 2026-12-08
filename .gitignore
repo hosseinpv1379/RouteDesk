@@ -1,0 +1,19 @@
+**/bin/
+**/obj/
+.vs/
+.DS_Store
+
+# Local build outputs and manually downloaded installers
+/product/
+*.exe
+*.msi
+
+# Personal VPN profiles and local credentials
+*.conf
+*.pfx
+*.p12
+*.pem
+.env
+.env.*
+settings.json
+settings.json.bak
