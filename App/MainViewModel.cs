@@ -134,6 +134,16 @@ internal sealed partial class MainViewModel
         Settings.AutoConnect && Selected is not null && Status.Offline ? ConnectCore() : Task.CompletedTask;
 
     public Task Connect() => Execute("Connect", ConnectCore);
+    public Task ReconnectWithVirtualAdapter() => Execute("Connect", async () =>
+    {
+        if (activeTelemetry is not { UsesVirtualAdapter: false } active || Status.State != TunnelState.Connected) return;
+        Settings.VirtualAdapter = true;
+        Save();
+        await RequireCli().Disconnect();
+        SetStatus(new(TunnelState.Disconnected));
+        await ConnectCore(active.Profile);
+    });
+
     public Task Disconnect() => Execute("Disconnect", async () =>
     {
         var client = RequireCli();
@@ -147,10 +157,11 @@ internal sealed partial class MainViewModel
         Notice = "ResetSent";
     });
 
-    private async Task ConnectCore()
+    private Task ConnectCore() => ConnectCore(RequireProfile());
+
+    private async Task ConnectCore(Profile profile)
     {
         var client = RequireCli();
-        var profile = RequireProfile();
         var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
         var config = parsed.Render(profile.Mode, profile.Paths);
         SetStatus(await client.Status());
@@ -179,7 +190,7 @@ internal sealed partial class MainViewModel
         try { await client.Connect(profile.WireSockName, Settings.KillSwitch, virtualAdapter); }
         finally { SetStatus(await client.Status()); }
         if (Status.State == TunnelState.Connected)
-            activeTelemetry = new(profile, parsed, virtualAdapter);
+            activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter);
         Notice = "Connected";
     }
 

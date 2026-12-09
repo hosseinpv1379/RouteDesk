@@ -5,13 +5,31 @@ param(
     [string[]] $Runtime = @('win-x64', 'win-arm64', 'win-x86'),
     [string] $DotNet = 'dotnet',
     [string] $PackageSource,
-    [switch] $Offline
+    [switch] $Offline,
+    [switch] $Installer,
+    [string] $InnoSetupCompiler
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $project = Join-Path $PSScriptRoot 'App/App.csproj'
 $output = Join-Path $PSScriptRoot 'product'
+$setupName = 'RouteDesk-Setup.exe'
+if ($Installer) {
+    if (@('win-x64', 'win-arm64', 'win-x86').Where({ $_ -notin $Runtime }).Count -gt 0) {
+        throw 'Building Setup requires all three Windows runtimes.'
+    }
+    if (-not $InnoSetupCompiler) {
+        $InnoSetupCompiler = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Source
+    }
+    if (-not $InnoSetupCompiler -and ${env:ProgramFiles(x86)}) {
+        $InnoSetupCompiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+    }
+    if (-not $InnoSetupCompiler -or -not (Test-Path -LiteralPath $InnoSetupCompiler -PathType Leaf)) {
+        throw 'Install Inno Setup 6.3 or later, or pass its compiler path with -InnoSetupCompiler.'
+    }
+}
 $staging = Join-Path $output ('.stage-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Force -Path $staging
 try {
@@ -28,16 +46,32 @@ try {
         if ($files.Count -ne 1 -or $files[0].Name -ne 'RouteDesk.exe') {
             throw "Expected one self-contained executable for $rid."
         }
+        [IO.File]::Move($files[0].FullName, (Join-Path $staging "RouteDesk-$rid.exe"))
+    }
+
+    if ($Installer) {
+        $version = ([xml](Get-Content -Raw (Join-Path $PSScriptRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
+        $script = Join-Path $PSScriptRoot 'installer/RouteDesk.iss'
+        & $InnoSetupCompiler "/DAppVersion=$version" "/DPayloadDir=$staging" "/O$staging" $script
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $setupName) -PathType Leaf)) {
+            throw 'RouteDesk installer compilation failed.'
+        }
     }
 
     $hashLines = [System.Collections.Generic.List[string]]::new()
     foreach ($rid in $Runtime) {
         $name = 'RouteDesk-' + $rid + '.exe'
         $final = Join-Path $output $name
-        [IO.File]::Move((Join-Path $staging "$rid/RouteDesk.exe"), $final, $true)
+        [IO.File]::Move((Join-Path $staging $name), $final, $true)
+    }
+    if ($Installer) {
+        [IO.File]::Move((Join-Path $staging $setupName), (Join-Path $output $setupName), $true)
     }
 
-    foreach ($exe in Get-ChildItem -LiteralPath $output -Filter 'RouteDesk-win-*.exe' | Sort-Object Name) {
+    $executables = Get-ChildItem -LiteralPath $output -Filter 'RouteDesk-*.exe' |
+        Where-Object { $_.Name -like 'RouteDesk-win-*.exe' -or ($Installer -and $_.Name -eq $setupName) } |
+        Sort-Object Name
+    foreach ($exe in $executables) {
         $hashLines.Add(('{0}  {1}' -f (Get-FileHash -LiteralPath $exe.FullName).Hash.ToLowerInvariant(), $exe.Name))
     }
     $checksums = Join-Path $staging 'SHA256SUMS.txt'

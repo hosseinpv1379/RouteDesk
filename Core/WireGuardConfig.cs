@@ -10,8 +10,10 @@ public sealed class WireGuardConfig
 {
     private readonly List<string> interfaceLines = [];
     private readonly List<List<string>> peers = [];
+    private readonly List<(IPNetwork Network, bool Allowed)> routes = [];
     public bool RemovedHooks { get; private set; }
     public IReadOnlyList<IPAddress> InterfaceAddresses { get; private set; } = [];
+    public IReadOnlyList<IPAddress> DnsAddresses { get; private set; } = [];
     public string? EndpointHost { get; private set; }
 
     public static WireGuardConfig Parse(string text)
@@ -59,19 +61,48 @@ public sealed class WireGuardConfig
         if (config.peers.Count == 0) throw new ConfigException("BadSection");
         Fields access = new(config.interfaceLines);
         ValidateKey(access.Required("PrivateKey"));
-        config.InterfaceAddresses = ValidateAddresses(access.Required("Address"));
+        config.InterfaceAddresses = ParseAddresses(access.Required("Address")).Select(item => item.Address).ToArray();
+        config.DnsAddresses = config.interfaceLines
+            .Select(line => line.Split('=', 2, StringSplitOptions.TrimEntries))
+            .Where(parts => parts[0].Equals("DNS", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(parts => parts[1].Split(',', StringSplitOptions.TrimEntries))
+            .Select(value => IPAddress.TryParse(value, out var address) ? address : null)
+            .OfType<IPAddress>().ToArray();
         var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var peer in config.peers)
         {
             Fields fields = new(peer);
             ValidateKey(fields.Required("PublicKey"));
             if (fields.Optional("PresharedKey") is { } preshared) ValidateKey(preshared);
-            ValidateAddresses(fields.Required("AllowedIPs"));
+            config.routes.AddRange(ParseAddresses(fields.Required("AllowedIPs"))
+                .Select(item => (Network(item.Address, item.Prefix), true)));
+            foreach (var line in peer)
+            {
+                var parts = (line.StartsWith("#@ws:", StringComparison.OrdinalIgnoreCase) ? line[5..] : line)
+                    .Split('=', 2, StringSplitOptions.TrimEntries);
+                if (!parts[0].Equals("DisallowedIPs", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var value in parts[1].Split(',', StringSplitOptions.TrimEntries))
+                {
+                    if (IPAddress.TryParse(value, out var address))
+                        config.routes.Add((new IPNetwork(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128), false));
+                    else if (TryParsePrefix(value, out address, out int prefix))
+                        config.routes.Add((Network(address, prefix), false));
+                }
+            }
             hosts.Add(ValidateEndpoint(fields.Required("Endpoint")));
         }
         config.EndpointHost = hosts.Count == 1 ? hosts.Single() : null;
         return config;
     }
+
+    public bool CanProbe(IPAddress address) =>
+        !IPAddress.IsLoopback(address) && !address.Equals(IPAddress.Any) && !address.Equals(IPAddress.IPv6Any) &&
+        !address.IsIPv6Multicast && !address.IsIPv6LinkLocal && !address.IsIPv4MappedToIPv6 &&
+        (address.AddressFamily != AddressFamily.InterNetwork || address.GetAddressBytes()[0] < 224) &&
+        !InterfaceAddresses.Contains(address) &&
+        InterfaceAddresses.Any(source => source.AddressFamily == address.AddressFamily) &&
+        routes.Any(route => route.Allowed && route.Network.Contains(address)) &&
+        !routes.Any(route => !route.Allowed && route.Network.Contains(address));
 
     public string Render() => RenderInternal(null);
 
@@ -108,19 +139,34 @@ public sealed class WireGuardConfig
         if (!valid) throw new ConfigException("BadKey");
     }
 
-    private static IPAddress[] ValidateAddresses(string value)
+    private static IEnumerable<(IPAddress Address, int Prefix)> ParseAddresses(string value)
     {
-        var addresses = new List<IPAddress>();
         foreach (var item in value.Split(',', StringSplitOptions.TrimEntries))
         {
-            var segments = item.Split('/');
-            if (segments.Length != 2 || !IPAddress.TryParse(segments[0], out var address) ||
-                !int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out int prefix) ||
-                prefix > (address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
-                throw new ConfigException("BadAddress");
-            addresses.Add(address);
+            if (!TryParsePrefix(item, out var address, out int prefix)) throw new ConfigException("BadAddress");
+            yield return (address, prefix);
         }
-        return [.. addresses];
+    }
+
+    private static bool TryParsePrefix(string value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? address, out int prefix)
+    {
+        int slash = value.IndexOf('/');
+        address = null;
+        prefix = 0;
+        return slash > 0 && IPAddress.TryParse(value.AsSpan(0, slash), out address) &&
+            int.TryParse(value.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out prefix) &&
+            prefix <= (address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128);
+    }
+
+    private static IPNetwork Network(IPAddress address, int prefix)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        for (int i = prefix / 8; i < bytes.Length; i++)
+        {
+            int bits = Math.Clamp(prefix - i * 8, 0, 8);
+            bytes[i] &= (byte)(0xff << (8 - bits));
+        }
+        return new IPNetwork(new IPAddress(bytes), prefix);
     }
 
     private static string ValidateEndpoint(string value)

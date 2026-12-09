@@ -45,7 +45,7 @@ internal sealed class MainWindow : Window
     private TextBlock? trafficValue;
     private TextBlock? recordedValue;
     private TextBlock? telemetryHint;
-    private Button? adapterSettings;
+    private Button? enableAdapter;
     private StackPanel? trendPanel;
     private ThroughputTrend? trend;
     private Button? connectionAction;
@@ -266,7 +266,7 @@ internal sealed class MainWindow : Window
         var values = new Grid { Margin = new Thickness(0, 5, 0, 9) };
         for (int i = 0; i < 4; i++)
             values.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        latencyValue = TelemetryValue(values, 0, "ServerRtt");
+        latencyValue = TelemetryValue(values, 0, "TunnelRtt");
         downloadValue = TelemetryValue(values, 1, "DownloadRate");
         uploadValue = TelemetryValue(values, 2, "UploadRate");
         trafficValue = TelemetryValue(values, 3, "SessionTraffic");
@@ -277,9 +277,9 @@ internal sealed class MainWindow : Window
         recordedValue = Text("", 12, muted);
         recordedValue.Margin = new Thickness(0, 5, 0, 0);
         card.Children.Add(recordedValue);
-        adapterSettings = MakeButton("AdapterSettings", () => Navigate("Settings"));
-        adapterSettings.HorizontalAlignment = HorizontalAlignment.Left;
-        card.Children.Add(adapterSettings);
+        enableAdapter = MakeButton("EnableAdapter", () => Act(vm.ReconnectWithVirtualAdapter));
+        enableAdapter.HorizontalAlignment = HorizontalAlignment.Left;
+        card.Children.Add(enableAdapter);
 
         trendPanel = new StackPanel { Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
         trendPanel.Children.Add(Text(L("TrendCaption"), 12, muted));
@@ -508,8 +508,12 @@ internal sealed class MainWindow : Window
         bool online = vm.Status.State == TunnelState.Connected;
         bool counters = online && vm.CountersAvailable;
         var rate = counters ? vm.CurrentRate : null;
-        string latency = vm.Latency is long ms ? Unit(ms, "ms") : vm.LatencyProbed ? L("RttNoReply") : "—";
-        ShowValue(latencyValue!, online ? latency : "—");
+        var latency = online ? vm.Latency : null;
+        ShowValue(latencyValue!, latency is { } reply ? Unit(reply.Milliseconds, "ms") :
+            online && vm.LatencyProbed ? L("RttNoReply") : "—");
+        if (latency is { } reading)
+            latencyValue!.ToolTip = string.Format(CultureInfo.CurrentCulture, L("RttDestination"),
+                latencyValue.Text, reading.Destination);
         ShowValue(downloadValue!, rate is { } measured ? Speed(measured.DownloadBits) : "—");
         ShowValue(uploadValue!, rate is { } measuredUpload ? Speed(measuredUpload.UploadBits) : "—");
         var session = vm.SessionTraffic;
@@ -520,15 +524,15 @@ internal sealed class MainWindow : Window
                 Bytes(session.Received), Bytes(session.Sent));
 
         telemetryHint.Text = L(!online ? "TelemetryOffline" : !vm.TracksConnection ? "TelemetryUnidentified" :
-            counters ? "TelemetryScope" : vm.Settings.VirtualAdapter ? "TelemetryAwaitingAdapter" : "TelemetryNeedsAdapter");
-        if (online && vm.TracksConnection && !vm.HasLatencyTarget)
-            telemetryHint.Text += "\n" + L("RttMultiplePeers");
+            counters ? "TelemetryScope" : vm.UsesVirtualAdapter ? "TelemetryAwaitingAdapter" : "TelemetryNeedsAdapter");
+        if (counters && !vm.HasLatencyTarget)
+            telemetryHint.Text += "\n" + L("RttNoTarget");
         var lifetime = vm.RecordedTraffic;
         recordedValue!.Text = lifetime == default ? "" :
             string.Format(CultureInfo.CurrentCulture, L("TrafficRecorded"),
                 vm.MeasuredProfile ?? vm.Selected?.Name ?? "—", Bytes(lifetime.Received + lifetime.Sent));
         recordedValue.Visibility = recordedValue.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        adapterSettings!.Visibility = online && vm.TracksConnection && !counters && !vm.Settings.VirtualAdapter
+        enableAdapter!.Visibility = online && vm.TracksConnection && !vm.UsesVirtualAdapter
             ? Visibility.Visible : Visibility.Collapsed;
         bool hasTrend = counters && vm.RateHistory.Count(point => point.Rate is not null) > 1;
         trendPanel!.Visibility = hasTrend ? Visibility.Visible : Visibility.Collapsed;

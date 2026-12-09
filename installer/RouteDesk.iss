@@ -1,13 +1,20 @@
 #define AppName "RouteDesk"
-#define AppVersion "0.3.0"
+#ifndef PayloadDir
+  #define PayloadDir "..\product"
+#endif
+#ifndef AppVersion
+  #define AppVersion GetVersionNumbersString(PayloadDir + "\RouteDesk-win-x64.exe")
+#endif
 [Setup]
 AppId={{FF063920-2688-4B71-9573-19F4F4ECD243}
 AppName={#AppName}
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\RouteDesk
+DefaultDirName={autopf}\RouteDesk
+DisableDirPage=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x86compatible or arm64
 OutputDir=..\product
 OutputBaseFilename=RouteDesk-Setup
@@ -20,9 +27,11 @@ SignedUninstaller=yes
 #endif
 
 [Files]
-Source: "..\product\RouteDesk-win-x64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Check: IsX64
-Source: "..\product\RouteDesk-win-arm64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Check: IsArm64
-Source: "..\product\RouteDesk-win-x86.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Check: not IsWin64
+Source: "{#PayloadDir}\RouteDesk-win-x64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX64OS
+Source: "{#PayloadDir}\RouteDesk-win-arm64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsArm64
+Source: "{#PayloadDir}\RouteDesk-win-x86.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX86OS
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\ThirdPartyNotices\*.txt"; DestDir: "{app}\ThirdPartyNotices"
 
 [Icons]
 Name: "{autoprograms}\RouteDesk"; Filename: "{app}\RouteDesk.exe"
@@ -31,4 +40,4 @@ Name: "{autoprograms}\RouteDesk"; Filename: "{app}\RouteDesk.exe"
 Filename: "{app}\RouteDesk.exe"; Description: "Open RouteDesk"; Flags: nowait postinstall skipifsilent
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RouteDesk"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RouteDesk"; Flags: dontcreatekey uninsdeletevalue; Check: not IsAdminInstallMode

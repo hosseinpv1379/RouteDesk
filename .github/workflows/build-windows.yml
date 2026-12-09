@@ -1,4 +1,4 @@
-name: Build Windows executables
+name: Build Windows installer and executables
 
 on:
   push:
@@ -46,19 +46,34 @@ jobs:
       - name: Run tests
         run: dotnet run --project Tests/Tests.csproj --configuration Release
 
-      - name: Publish self-contained Windows executables
-        run: ./Build-Product.ps1
+      - name: Build Windows installer and self-contained executables
+        run: ./Build-Product.ps1 -Installer
+
+      - name: Verify install to a custom directory and uninstall
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'RouteDesk Custom Install'
+          $setupArguments = @('/CURRENTUSER', '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"")
+          $setup = Start-Process ./product/RouteDesk-Setup.exe -ArgumentList $setupArguments -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup failed with exit code $($setup.ExitCode)." }
+          $app = Join-Path $destination 'RouteDesk.exe'
+          if ((Get-FileHash $app).Hash -ne (Get-FileHash ./product/RouteDesk-win-x64.exe).Hash) {
+            throw 'The custom installation does not contain the expected x64 executable.'
+          }
+          $uninstaller = Join-Path $destination 'unins000.exe'
+          $result = Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path -LiteralPath $app)) { throw 'Uninstall failed.' }
 
       - name: Include distribution notices
         run: |
           Copy-Item ./LICENSE ./product/LICENSE.txt
           Compress-Archive -Path ./ThirdPartyNotices/* -DestinationPath ./product/ThirdPartyNotices.zip
 
-      - name: Upload Windows executables, checksums and notices
+      - name: Upload Windows installer, executables, checksums and notices
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: RouteDesk-windows
           path: |
+            product/RouteDesk-Setup.exe
             product/RouteDesk-win-x64.exe
             product/RouteDesk-win-arm64.exe
             product/RouteDesk-win-x86.exe
@@ -90,7 +105,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         working-directory: release-files
         run: |
-          files=(RouteDesk-win-x64.exe RouteDesk-win-arm64.exe RouteDesk-win-x86.exe SHA256SUMS.txt LICENSE.txt ThirdPartyNotices.zip)
+          files=(RouteDesk-Setup.exe RouteDesk-win-x64.exe RouteDesk-win-arm64.exe RouteDesk-win-x86.exe SHA256SUMS.txt LICENSE.txt ThirdPartyNotices.zip)
           sha256sum --check SHA256SUMS.txt
           if assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null); then
             for file in "${files[@]}"; do
@@ -100,5 +115,5 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "RouteDesk $RELEASE_TAG" \
-            --notes 'Standalone Windows builds for x64, ARM64 and x86. Import a WireGuard profile to connect. WireSock is installed separately using the official offline package. See the repository README for setup.' \
+            --notes 'Use RouteDesk-Setup.exe to choose an installation folder on Windows. The installer automatically selects the x64, ARM64 or x86 build. Standalone executables are also included. WireSock is installed separately using the official offline package.' \
             "${files[@]}"

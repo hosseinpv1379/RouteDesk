@@ -21,7 +21,17 @@ var parsed = WireGuardConfig.Parse(config);
 Check(parsed.EndpointHost == "2001:db8::1" && parsed.InterfaceAddresses.Count == 2,
     "Expose IPv6 endpoint and virtual adapter addresses without a key");
 Check(WireGuardConfig.Parse(config + "\n" + config[config.IndexOf("[Peer]")..].Replace("[2001:db8::1]", "vpn.example.test"))
-    .EndpointHost is null, "Leave RTT unavailable for different peer servers");
+    .EndpointHost is null, "Expose a single endpoint host only when all peers use the same host");
+Check(TunnelTelemetry.LatencyTargets(parsed).SequenceEqual(
+    [IPEndPoint.Parse("1.1.1.1:443"), IPEndPoint.Parse("[2606:4700:4700::1111]:443")]),
+    "Use IPv4 and IPv6 destinations inside the tunnel independently of the WireGuard endpoint");
+var restricted = WireGuardConfig.Parse(config
+    .Replace("PreUp = fixture command", "DNS = 10.1.2.1, 10.1.2.3")
+    .Replace("0.0.0.0/0, ::/0", "10.1.2.3/24"));
+Check(TunnelTelemetry.LatencyTargets(restricted).SequenceEqual([IPEndPoint.Parse("10.1.2.1:53")]),
+    "Probe a routed private DNS address and skip the local tunnel address and out-of-route targets");
+var excluded = WireGuardConfig.Parse(config + "\n#@ws:DisallowedIPs = 1.1.1.1, 2606:4700:4700::/48");
+Check(TunnelTelemetry.LatencyTargets(excluded).Length == 0, "Skip addresses that WireSock excludes from the tunnel");
 Check(parsed.RemovedHooks && !parsed.Render().Contains("fixture command"), "Remove config hooks");
 Check(!parsed.Render().Contains("DisallowedApps"), "Discard imported split rules");
 Check(parsed.Render(SplitMode.Include, paths).Contains("#@ws:AllowedApps = " + string.Join(", ", paths)), "Include Persian and space paths");
@@ -55,6 +65,9 @@ try
     Check(!store.Load().LightTheme, "Recover last valid backup");
     store.Save(settings);
     Check(store.Load().LightTheme, "Save after recovery");
+    Check(store.Load().VirtualAdapter, "Use virtual adapter mode by default");
+    File.WriteAllText(settingsPath, """{"VirtualAdapter":false}""");
+    Check(!store.Load().VirtualAdapter, "Preserve an existing transparent-mode setting");
 }
 finally { Directory.Delete(Path.GetDirectoryName(settingsPath)!, true); }
 

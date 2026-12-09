@@ -8,9 +8,9 @@
 
 داشبورد اتصال، پروفایل انتخاب‌شده، نشانی خروجی تونل و تعداد مسیرها را کنار هم نشان می‌دهد. دکمهٔ اصلی با توجه به وضعیت، به انتخاب پروفایل، انتخاب برنامه‌ها، اتصال یا قطع اتصال هدایت می‌کند. پوستهٔ روشن و زبان انگلیسی از تنظیمات در دسترس‌اند.
 
-بخش «آمار اتصال» RTT را با پینگ ICMP به میزبان سرور پروفایل می‌سنجد. RTT تا سرور بازی ممکن است متفاوت باشد و در صورت پاسخ‌ندادن میزبان، «بدون پاسخ» نمایش داده می‌شود. در حالت آداپتور مجازی، دریافت و ارسال حدوداً هر ثانیه از شمارنده‌های همان آداپتور خوانده می‌شوند و نمودار ۴۵ ثانیهٔ اخیر نمایش داده می‌شود. «مصرف این بازه» از شروع اندازه‌گیری حساب می‌شود. مجموع اندازه‌گیری‌شده برای هر پروفایل در برنامه ذخیره می‌شود. در حالت شفاف، شمارندهٔ جداگانهٔ تونل در دسترس نیست. برای نمایش سرعت و مصرف خود تونل، آداپتور مجازی را در تنظیمات فعال کنید و دوباره وصل شوید. [حالت‌های تونل](https://wiresock.net/documentation/wiresock-secure-connect/virtual-adapter-mode.html)
+در «آمار اتصال»، سرعت دریافت و ارسال تقریباً هر ثانیه از شمارنده‌های آداپتور مجازی به‌روز می‌شود و نمودار ۴۵ ثانیهٔ اخیر را نشان می‌دهد. مقدار مصرف از شروع اندازه‌گیری محاسبه و مجموع آن برای هر پروفایل ذخیره می‌شود. «تأخیر تونل» زمان برقراری یک اتصال TCP از داخل WireGuard تا مقصد آزمون است. برنامه ابتدا مقصدهای DNS مسیریابی‌شدهٔ پروفایل را امتحان می‌کند و سپس در صورت دسترسی از داخل تونل، Cloudflare را می‌آزماید. مقصد اندازه‌گیری با مکث روی عدد تأخیر دیده می‌شود. آداپتور مجازی برای تنظیمات جدید پیش‌فرض است. اگر اتصال فعلی در حالت شفاف است، از همان بخش می‌توانید آداپتور مجازی را فعال کنید و دوباره وصل شوید. [حالت‌های تونل](https://wiresock.net/documentation/wiresock-secure-connect/virtual-adapter-mode.html)
 
-1. در پوشهٔ [product](product)، فایل اجرایی مناسب ویندوز خود را باز کنید. برای بیشتر رایانه‌های Intel و AMD، فایل `RouteDesk-win-x64.exe` مناسب است. نسخه‌های ARM64 و x86 نیز جداگانه ارائه شده‌اند.
+1. در [Releases](https://github.com/hosseinpv1379/RouteDesk/releases/latest) یا پوشهٔ ساخت محلی `product`، فایل `RouteDesk-Setup.exe` را باز کنید. در صفحهٔ **Select Destination Location** با **Browse** پوشهٔ نصب را انتخاب کنید. نصب‌کننده معماری ویندوز را تشخیص می‌دهد و RouteDesk را به منوی Start و فهرست برنامه‌های نصب‌شده اضافه می‌کند. فایل‌های مستقل `RouteDesk-win-*.exe` هم برای اجرای مستقیم در دسترس‌اند.
 2. اگر WireSock Secure Connect نسخهٔ ۳٫۸٫۲٫۱ یا بالاتر نصب نیست، بستهٔ رسمی ۳٫۸٫۲٫۱ متناسب با معماری ویندوز را کنار فایل اجرایی RouteDesk بگذارید. اگر .NET Desktop Runtime 10 نصب نیست، فایل نصب آفلاین نسخهٔ ۱۰٫۰٫۱۵ را هم در همان پوشه بگذارید. نام فایل‌ها مهم نیست. RouteDesk هنگام باز شدن بسته‌های لازم را با هش و Authenticode بررسی می‌کند و برای کل نصب یک‌بار تأیید می‌گیرد. پس از تأیید، در صورت نیاز ابتدا Runtime و سپس WireSock نصب می‌شود. ویندوز ممکن است برای هر نصب تأیید UAC جداگانه بخواهد. اگر راه‌اندازی مجدد لازم شد، پس از آن RouteDesk را دوباره باز کنید. [دانلود دستی WireSock](https://wiresock.net/wiresock-secure-connect/download) · [دانلود دستی Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) · [مجوز WireSock](https://wiresock.net/license/wiresock_eula)
 3. فایل یا متن WireGuard را وارد کنید. در «مسیریابی برنامه‌ها» فایل اجرایی یا پوشه را اضافه کنید. برای بازی‌هایی که لانچر یا چند فایل اجرایی مختلف دارند، می‌توانید پوشهٔ بازی و فایل اجرایی لانچر را به‌عنوان موارد جداگانه اضافه کنید.
 4. روی «وصل شو» بزنید. تغییر قواعد مسیریابی در اتصال بعدی اعمال می‌شود. در صورت باقی‌ماندن قفل شبکه، «بازگردانی اینترنت» فرمان بازنشانی WireSock را اجرا می‌کند.
@@ -23,18 +23,18 @@
 
 ## ساخت نسخه
 
-GitHub پس از هر پوش روی شاخهٔ `main` آزمون‌ها را اجرا می‌کند و فایل‌های مستقل ویندوز برای x64، ARM64 و x86 را در **Artifacts** قرار می‌دهد. پوش یک تگ هم‌نام با نسخهٔ پروژه، مانند `v0.3.0`، همان فایل‌ها را در **Releases** منتشر می‌کند. پوشهٔ محلی `product` با Git دنبال نمی‌شود. [ساخت‌های GitHub Actions](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml) · [نسخه‌های منتشرشده](https://github.com/hosseinpv1379/RouteDesk/releases)
+GitHub پس از هر پوش روی شاخهٔ `main` آزمون‌ها را اجرا می‌کند و نصب‌کننده و فایل‌های مستقل ویندوز برای x64، ARM64 و x86 را در **Artifacts** قرار می‌دهد. پوش یک تگ هم‌نام با نسخهٔ پروژه، مانند `v0.3.0`، همان فایل‌ها را در **Releases** منتشر می‌کند. پوشهٔ محلی `product` با Git دنبال نمی‌شود. [ساخت‌های GitHub Actions](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml) · [نسخه‌های منتشرشده](https://github.com/hosseinpv1379/RouteDesk/releases)
 
-با نسخهٔ SDK تعیین‌شده در [global.json](global.json) و PowerShell 7.4 یا بالاتر، از ریشهٔ پروژه اجرا کنید.
+برای ساخت نصب‌کننده در ویندوز با SDK تعیین‌شده در [global.json](global.json)، PowerShell 7.4 و Inno Setup 6.3 یا بالاتر، از ریشهٔ پروژه اجرا کنید.
 
 ```powershell
 dotnet run --project Tests/Tests.csproj -c Release
-pwsh -NoProfile -File ./Build-Product.ps1
+pwsh -NoProfile -File ./Build-Product.ps1 -Installer
 ```
 
-این اسکریپت فایل‌های اجرایی مستقل و `SHA256SUMS.txt` را در `product` به‌روز می‌کند. پارامتر `-Runtime win-x64` فقط یک معماری را می‌سازد. فایل اجرایی RouteDesk برای اجرا روی رایانهٔ مقصد به نصب جداگانهٔ .NET Desktop Runtime نیاز ندارد. نصب خودکار WireSock فقط از بسته‌های رسمی محلی استفاده می‌کند. [راهنمای نصب آفلاین WireSock](https://wiresock.net/documentation/wiresock-secure-connect/how-to-setup.html#offline-installer)
+این دستور `RouteDesk-Setup.exe`، فایل‌های مستقل و `SHA256SUMS.txt` را در `product` می‌سازد. برای ساخت فایل مستقل یک معماری از `-Runtime win-x64` استفاده کنید. اگر کامپایلر Inno Setup در مسیر دیگری است، مسیر `ISCC.exe` را با `-InnoSetupCompiler` بدهید. اجرای RouteDesk به نصب جداگانهٔ .NET Desktop Runtime نیاز ندارد. نصب خودکار WireSock از بسته‌های رسمی محلی استفاده می‌کند. [راهنمای نصب آفلاین WireSock](https://wiresock.net/documentation/wiresock-secure-connect/how-to-setup.html#offline-installer)
 
-برای ساخت نصب‌کنندهٔ اختیاری RouteDesk در ویندوز، پس از ساخت هر سه خروجی، `installer/RouteDesk.iss` را با Inno Setup کامپایل کنید. برای نسخهٔ امضاشده، فایل‌های اجرایی را پیش از ساخت نصب‌کننده امضا کنید، ابزار امضای `RouteDeskSign` را در Inno Setup پیکربندی کنید و هنگام کامپایل `/DUseSigning` را بدهید. حذف RouteDesk از این بسته، خود WireSock یا داده‌های پروفایل کاربر را حذف نمی‌کند.
+برای نسخهٔ امضاشده، سه فایل اجرایی را امضا کنید، ابزار امضای `RouteDeskSign` را در Inno Setup پیکربندی کنید و `installer/RouteDesk.iss` را با گزینهٔ `/DUseSigning` کامپایل کنید. حذف RouteDesk از **Installed apps**، پروفایل‌های کاربر و نصب WireSock را حفظ می‌کند.
 
 [آزمون‌های مستقل فاز صفر](Phase0/README.md) برای بررسی نصب روی ویندوز و مسیر واقعی ترافیک در دسترس‌اند.
 
@@ -44,7 +44,7 @@ pwsh -NoProfile -File ./Build-Product.ps1
 
 ## Quick start
 
-1. Download the executable for your Windows architecture from [Releases](https://github.com/hosseinpv1379/RouteDesk/releases/latest). For most Intel and AMD PCs, choose `RouteDesk-win-x64.exe`.
+1. Download `RouteDesk-Setup.exe` from [Releases](https://github.com/hosseinpv1379/RouteDesk/releases/latest), run it, and choose the installation folder. Setup selects the right build for your Windows architecture.
 2. If WireSock is missing, put the official WireSock Secure Connect 3.8.2.1 installer beside RouteDesk. If Windows lacks .NET Desktop Runtime 10, place the 10.0.15 offline installer there as well. RouteDesk verifies both installers and asks before running them. [WireSock installer](https://wiresock.net/wiresock-secure-connect/download) · [.NET Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 3. Import your WireGuard configuration, select the apps or folders to route, and connect. You can switch to English in Settings.
 

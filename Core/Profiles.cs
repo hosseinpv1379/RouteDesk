@@ -22,7 +22,7 @@ public sealed class Settings
     public bool AutoConnect { get; set; }
     public bool StartWithWindows { get; set; }
     public bool KillSwitch { get; set; }
-    public bool VirtualAdapter { get; set; }
+    public bool VirtualAdapter { get; set; } = true;
     public Guid? SelectedId { get; set; }
     public List<Profile> Profiles { get; set; } = [];
     public HashSet<Guid> ManagedProfiles { get; set; } = [];
