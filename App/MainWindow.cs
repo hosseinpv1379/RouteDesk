@@ -22,7 +22,7 @@ using Forms = System.Windows.Forms;
 
 namespace RouteDesk.App;
 
-internal sealed class MainWindow : Window
+internal sealed partial class MainWindow : Window
 {
     private readonly MainViewModel vm;
     private readonly Forms.NotifyIcon tray;
@@ -109,7 +109,8 @@ internal sealed class MainWindow : Window
         theme = new DeskTheme(vm.Settings.LightTheme);
         Background = theme.Canvas;
         Foreground = ink;
-        FontFamily = new FontFamily("Segoe UI, Tahoma");
+        FontFamily = new FontFamily(new Uri("pack://application:,,,/RouteDesk;component/Assets/Fonts/"),
+            "./#Fira Code, ./#Vazirmatn NL");
         FlowDirection = vm.Persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         ApplyCaptionColors(this);
 
@@ -359,7 +360,6 @@ internal sealed class MainWindow : Window
         Paragraph(routes, L("Drop"));
         var list = MakeList(profile.Paths, 170);
         AutomationProperties.SetName(list, L("Count"));
-        list.FontFamily = new FontFamily("Consolas, Segoe UI, Tahoma");
         list.FlowDirection = FlowDirection.LeftToRight;
         list.AllowDrop = true;
         list.DragOver += (_, args) =>
@@ -433,6 +433,38 @@ internal sealed class MainWindow : Window
         Toggle(network, "Adapter", vm.Settings.VirtualAdapter, value => vm.Update(s => s.VirtualAdapter = value));
         network.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)),
             MakeButton("Restore", () => Act(vm.Restore))));
+
+        var updates = Card();
+        Heading(updates, "AppUpdates");
+        Paragraph(updates, string.Format(CultureInfo.CurrentCulture, L("UpdateInstalledVersion"), MainViewModel.AppVersion));
+        updates.Children.Add(Row(MakeButton("CheckAppUpdate", CheckAppUpdate, true),
+            MakeButton("GitHubReleases", () => OpenLink(GitHubRelease.ReleasesPage))));
+
+        var storage = Card();
+        Heading(storage, "AppData");
+        var location = Input(vm.DataDirectory, 36);
+        location.IsReadOnly = true;
+        location.FlowDirection = FlowDirection.LeftToRight;
+        AutomationProperties.SetName(location, L("AppDataPath"));
+        storage.Children.Add(location);
+        Paragraph(storage, L("AppDataSettings"));
+        Paragraph(storage, L("AppDataBackupAndLogs"));
+        storage.Children.Add(Row(MakeButton("OpenAppData", () => OpenLink(vm.DataDirectory)),
+            MakeButton("Logs", () => Navigate("Logs"))));
+        if (vm.Ready)
+        {
+            Paragraph(storage, L("AppDataWireSock"));
+            string wireSockProfiles = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "WireSock Foundation", "WireSock Secure Connect", "Profiles");
+            if (Directory.Exists(wireSockProfiles))
+            {
+                var profilesLocation = Input(wireSockProfiles, 36);
+                profilesLocation.IsReadOnly = true;
+                profilesLocation.FlowDirection = FlowDirection.LeftToRight;
+                AutomationProperties.SetName(profilesLocation, L("AppDataWireSockPath"));
+                storage.Children.Add(profilesLocation);
+            }
+        }
     }
 
     private void Toggle(StackPanel card, string key, bool current, Func<bool, Task> set, bool rebuild = false)
@@ -654,26 +686,6 @@ internal sealed class MainWindow : Window
         if (dialog.ShowDialog(this) == true) await Act(() => vm.AddPaths(dialog.FolderNames));
     }
 
-    private async Task PickRunning()
-    {
-        var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var process in Process.GetProcesses())
-        {
-            using (process)
-            {
-                try { if (process.MainModule?.FileName is { } path && File.Exists(path)) paths.Add(path); }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
-            }
-        }
-
-        var dialog = Dialog("Running", 740, 470, out var fields);
-        var list = MakeList(paths, 315);
-        list.SelectionMode = SelectionMode.Extended;
-        list.FlowDirection = FlowDirection.LeftToRight;
-        fields.Children.Add(list);
-        if (ConfirmDialog(dialog, fields)) await Act(() => vm.AddPaths(list.SelectedItems.Cast<string>().ToArray()));
-    }
-
     private bool Confirm(string key) => MessageBox.Show(this, L(key), "RouteDesk", MessageBoxButton.YesNo,
         MessageBoxImage.Question, MessageBoxResult.No,
         vm.Persian ? MessageBoxOptions.RtlReading : MessageBoxOptions.None) == MessageBoxResult.Yes;
@@ -699,12 +711,18 @@ internal sealed class MainWindow : Window
 
     private bool ConfirmDialog(Window dialog, StackPanel fields)
     {
-        var ok = MakeButton("OK", () => { dialog.DialogResult = true; return Task.CompletedTask; }, true);
+        AddDialogButtons(dialog, fields, "OK");
+        return dialog.ShowDialog() == true;
+    }
+
+    private Button AddDialogButtons(Window dialog, StackPanel fields, string confirmLabel)
+    {
+        var ok = MakeButton(confirmLabel, () => { dialog.DialogResult = true; return Task.CompletedTask; }, true);
         ok.IsDefault = true;
         var cancel = MakeButton("Cancel", () => { dialog.DialogResult = false; return Task.CompletedTask; });
         cancel.IsCancel = true;
         fields.Children.Add(Row(ok, cancel));
-        return dialog.ShowDialog() == true;
+        return ok;
     }
 
     private StackPanel Card(Thickness? margin = null)
@@ -839,7 +857,7 @@ internal sealed class MainWindow : Window
     {
         bool multi = height > 80;
         return new TextBox { Text = value, Height = height, AcceptsReturn = multi, Style = theme.TextInput,
-            FontFamily = new FontFamily(multi ? "Consolas, Segoe UI" : FontFamily.Source), FontSize = 14,
+            FontFamily = FontFamily, FontSize = 14,
             FlowDirection = multi ? FlowDirection.LeftToRight : FlowDirection,
             Background = theme.Inset, Foreground = ink, BorderBrush = theme.Line, CaretBrush = ink,
             BorderThickness = new Thickness(1), Padding = new Thickness(9),

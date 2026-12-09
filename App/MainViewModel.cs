@@ -39,11 +39,18 @@ internal sealed partial class MainViewModel
             if (Guid.TryParseExact(Path.GetFileName(folder)[7..], "N", out _))
                 Directory.Delete(folder, recursive: true);
         }
+        foreach (var folder in Directory.EnumerateDirectories(dataDirectory, "Update-*"))
+        {
+            if (Guid.TryParseExact(Path.GetFileName(folder)[7..], "N", out _) &&
+                Directory.GetLastWriteTimeUtc(folder) < DateTime.UtcNow.AddDays(-7))
+                DeleteUpdateDirectory(folder);
+        }
         Selected = Settings.Profiles.FirstOrDefault(p => p.Id == Settings.SelectedId) ?? Settings.Profiles.FirstOrDefault();
         dependency = new Dependency(dataDirectory, runner);
     }
 
     public Settings Settings { get; }
+    public string DataDirectory => dataDirectory;
     public Profile? Selected { get; private set; }
     public TunnelStatus Status { get; private set; } = new(TunnelState.Unknown);
     public bool Ready => cli is not null;
@@ -80,6 +87,8 @@ internal sealed partial class MainViewModel
                 catch (WireSockException e) when (waitForService && e.Message == "CliTimeout") { }
                 if (Status.State != TunnelState.Unknown)
                 {
+                    if (Status.Offline && Settings.PendingUpdateProfileId is not null)
+                        await ClearInterruptedUpdate(cli);
                     await RecoverTelemetry();
                     return;
                 }
@@ -149,6 +158,8 @@ internal sealed partial class MainViewModel
         var client = RequireCli();
         await client.Disconnect();
         SetStatus(await client.Status());
+        if (Status.Offline && Settings.PendingUpdateProfileId is not null)
+            await ClearInterruptedUpdate(client);
         Notice = "Disconnected";
     });
     public Task Restore() => Execute("RestoreInternet", async () =>
@@ -176,22 +187,28 @@ internal sealed partial class MainViewModel
             Save();
         }
 
+        await ImportWireSockProfile(client, profile.WireSockName, config);
+
+        bool virtualAdapter = Settings.VirtualAdapter;
+        bool networkLock = Settings.KillSwitch;
+        try { await client.Connect(profile.WireSockName, networkLock, virtualAdapter); }
+        finally { SetStatus(await client.Status()); }
+        if (Status.State == TunnelState.Connected)
+            activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter, networkLock);
+        Notice = "Connected";
+    }
+
+    private async Task ImportWireSockProfile(Cli client, string name, string config)
+    {
         string directory = Path.Combine(dataDirectory, $"Tunnel-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
         {
-            string target = Path.Combine(directory, profile.WireSockName + ".conf");
+            string target = Path.Combine(directory, name + ".conf");
             await File.WriteAllTextAsync(target, config, new UTF8Encoding(false));
-            await client.Import(profile.WireSockName, target);
+            await client.Import(name, target);
         }
         finally { Directory.Delete(directory, recursive: true); }
-
-        bool virtualAdapter = Settings.VirtualAdapter;
-        try { await client.Connect(profile.WireSockName, Settings.KillSwitch, virtualAdapter); }
-        finally { SetStatus(await client.Status()); }
-        if (Status.State == TunnelState.Connected)
-            activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter);
-        Notice = "Connected";
     }
 
     public Task Import(string name, Func<string> read) => Execute("ImportProfile", () =>

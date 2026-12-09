@@ -49,20 +49,9 @@ public static class TunnelTelemetry
         if (!OperatingSystem.IsWindows()) return null;
         foreach (var destination in destinations)
         {
-            var source = sample.Properties.UnicastAddresses.Select(item => item.Address)
-                .FirstOrDefault(address => address.AddressFamily == destination.AddressFamily && addresses.Contains(address));
-            if (source is null) continue;
-
             try
             {
-                bool ipv4 = source.AddressFamily == AddressFamily.InterNetwork;
-                int? index = ipv4 ? sample.Properties.GetIPv4Properties()?.Index : sample.Properties.GetIPv6Properties()?.Index;
-                if (index is not > 0) continue;
-                using var socket = new Socket(source.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                // Winsock takes the IPv4 interface index in network byte order, and IPv6 in host byte order.
-                socket.SetSocketOption(ipv4 ? SocketOptionLevel.IP : SocketOptionLevel.IPv6, UnicastInterface,
-                    ipv4 ? IPAddress.HostToNetworkOrder(index.Value) : index.Value);
-                socket.Bind(new IPEndPoint(source, 0));
+                using var socket = OpenBoundSocket(sample.Properties, addresses, destination.AddressFamily);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1250));
                 long started = Stopwatch.GetTimestamp();
                 await socket.ConnectAsync(destination, timeout.Token).ConfigureAwait(false);
@@ -74,5 +63,29 @@ public static class TunnelTelemetry
             }
         }
         return null;
+    }
+
+    public static Socket OpenBoundSocket(IPInterfaceProperties properties, IReadOnlyList<IPAddress> addresses, AddressFamily family)
+    {
+        var source = properties.UnicastAddresses.Select(item => item.Address)
+            .FirstOrDefault(address => address.AddressFamily == family && addresses.Contains(address));
+        bool ipv4 = family == AddressFamily.InterNetwork;
+        int? index = ipv4 ? properties.GetIPv4Properties()?.Index : properties.GetIPv6Properties()?.Index;
+        if (source is null || index is not > 0) throw new SocketException((int)SocketError.AddressNotAvailable);
+
+        var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            // Winsock takes the IPv4 interface index in network byte order, and IPv6 in host byte order.
+            socket.SetSocketOption(ipv4 ? SocketOptionLevel.IP : SocketOptionLevel.IPv6, UnicastInterface,
+                ipv4 ? IPAddress.HostToNetworkOrder(index.Value) : index.Value);
+            socket.Bind(new IPEndPoint(source, 0));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 }

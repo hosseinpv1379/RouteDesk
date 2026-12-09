@@ -41,3 +41,9 @@ Filename: "{app}\RouteDesk.exe"; Description: "Open RouteDesk"; Flags: nowait po
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RouteDesk"; Flags: dontcreatekey uninsdeletevalue; Check: not IsAdminInstallMode
+
+[Code]
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectDir) and (ExpandConstant('{param:RouteDeskUpdate|0}') = '1');
+end;

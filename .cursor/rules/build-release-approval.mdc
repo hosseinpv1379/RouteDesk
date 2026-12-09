@@ -1,0 +1,12 @@
+---
+description: Ask for build and release approval after editing RouteDesk
+alwaysApply: true
+---
+
+# Build and release approval
+
+After completing edits in this repository, ask the user whether to build, publish a release, or both. Ask in the user's language.
+
+Start a build or release only after the user authorizes it. Approval already given for the current edits is sufficient.
+
+Example: «می‌خوای بیلد بگیرم، ریلیز کنم، یا هر دو؟»

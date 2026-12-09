@@ -57,7 +57,7 @@ internal sealed partial class MainViewModel
             try
             {
                 var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
-                candidates.Add(new ActiveTelemetry(profile, parsed, usesVirtualAdapter: true, allowSharedName: false));
+                candidates.Add(new ActiveTelemetry(profile, parsed, usesVirtualAdapter: true, allowSharedName: false, Settings.KillSwitch));
             }
             catch (Exception e) when (e is ConfigException or CryptographicException or FormatException) { }
         }
@@ -158,13 +158,15 @@ internal sealed partial class MainViewModel
     private static TunnelSample? ReadTunnel(ActiveTelemetry active) =>
         TunnelTelemetry.Read(active.Profile.WireSockName, active.Addresses, active.AllowSharedName);
 
-    private sealed class ActiveTelemetry(Profile profile, WireGuardConfig config, bool usesVirtualAdapter, bool allowSharedName)
+    private sealed class ActiveTelemetry(Profile profile, WireGuardConfig config, bool usesVirtualAdapter, bool allowSharedName, bool networkLock)
     {
         public Profile Profile { get; } = profile;
+        public WireGuardConfig Config { get; } = config;
         public IReadOnlyList<IPAddress> Addresses { get; } = config.InterfaceAddresses;
         public IPEndPoint[] LatencyTargets { get; } = TunnelTelemetry.LatencyTargets(config);
         public bool UsesVirtualAdapter { get; } = usesVirtualAdapter;
         public bool AllowSharedName { get; } = allowSharedName;
+        public bool NetworkLock { get; } = networkLock;
         public string? AdapterId { get; set; }
         public long AdapterVersion { get; set; }
         public TrafficMeasurement Measurement { get; } = new();

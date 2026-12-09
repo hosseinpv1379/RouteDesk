@@ -94,10 +94,11 @@ internal sealed class DeskTheme
     private Style ListStyle()
     {
         var style = new Style(typeof(ListBox));
+        style.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto));
         var border = Chrome(12);
         var scroll = new FrameworkElementFactory(typeof(ScrollViewer));
         scroll.SetValue(ScrollViewer.CanContentScrollProperty, true);
-        scroll.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
+        Bind(scroll, ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollViewer.HorizontalScrollBarVisibilityProperty);
         scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
         scroll.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));
         border.AppendChild(scroll);

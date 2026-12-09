@@ -11,6 +11,17 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args is [UpdateInstallation.PortableArgument, ..])
+        {
+            try { UpdateInstallation.ApplyPortable(args); }
+            catch (Exception)
+            {
+                MessageBox.Show("Could not replace the portable RouteDesk executable.\nبه‌روزرسانی نسخهٔ قابل‌حمل انجام نشد.",
+                    "RouteDesk", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            return;
+        }
+
         using var mutex = new Mutex(true, "Local\\RouteDesk.Desktop", out bool firstInstance);
         if (!firstInstance)
         {

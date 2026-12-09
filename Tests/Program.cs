@@ -2,6 +2,37 @@ using RouteDesk.Core;
 using RouteDesk.WireSock;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json;
+
+string releaseHash = new('a', 64);
+string releaseJson = $$"""
+    {
+      "tag_name": "v0.4.0", "draft": false, "prerelease": false,
+      "assets": [{
+        "name": "RouteDesk-Setup.exe", "state": "uploaded", "size": 196000000,
+        "browser_download_url": "https://github.com/hosseinpv1379/RouteDesk/releases/download/v0.4.0/RouteDesk-Setup.exe",
+        "digest": "sha256:{{releaseHash}}"
+      }]
+    }
+    """;
+using (var release = JsonDocument.Parse(releaseJson))
+{
+    var package = GitHubRelease.FindUpdate(release.RootElement, new Version(0, 3, 1, 0), GitHubRelease.SetupAsset);
+    Check(package is { Size: 196000000, Sha256: not null } && package.Sha256 == releaseHash &&
+        package.Checksums.AbsoluteUri.EndsWith("/v0.4.0/SHA256SUMS.txt"),
+        "Read a verified installer asset from a newer stable GitHub release");
+    Check(GitHubRelease.FindUpdate(release.RootElement, new Version(0, 4, 0, 0), GitHubRelease.SetupAsset) is null,
+        "Skip the installed version even when its assembly version has a revision");
+}
+using (var forged = JsonDocument.Parse(releaseJson.Replace("https://github.com/", "https://example.test/")))
+{
+    bool rejected = false;
+    try { GitHubRelease.FindUpdate(forged.RootElement, new Version(0, 3, 1), GitHubRelease.SetupAsset); }
+    catch (InvalidDataException) { rejected = true; }
+    Check(rejected, "Reject an update asset outside the official RouteDesk repository");
+}
+Check(GitHubRelease.ReadChecksum($"{new string('b', 64)}  README.md\n{releaseHash}  RouteDesk-Setup.exe", GitHubRelease.SetupAsset) == releaseHash,
+    "Find the checksum for the selected asset in the published manifest");
 
 string key = Convert.ToBase64String(Enumerable.Range(1, 32).Select(value => (byte)value).ToArray());
 string config = $"""

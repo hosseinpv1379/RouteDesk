@@ -24,6 +24,7 @@ public sealed class Settings
     public bool KillSwitch { get; set; }
     public bool VirtualAdapter { get; set; } = true;
     public Guid? SelectedId { get; set; }
+    public Guid? PendingUpdateProfileId { get; set; }
     public List<Profile> Profiles { get; set; } = [];
     public HashSet<Guid> ManagedProfiles { get; set; } = [];
 }
