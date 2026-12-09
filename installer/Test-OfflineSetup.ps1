@@ -41,10 +41,11 @@ function Invoke-Setup {
 
 if ($RequireCleanRuntime) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Runtime removal is intended for a disposable GitHub runner.' }
+    $runtimeName = '^Microsoft Windows Desktop Runtime\s*-\s*10\.0\.\d+\s*\(x64\)$'
     $runtimeEntries = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.PSObject.Properties['DisplayName'] -and
-            $_.DisplayName -match 'Windows Desktop Runtime\s*-\s*10\..*\(x64\)$' }
+            $_.DisplayName -match $runtimeName }
     foreach ($entry in $runtimeEntries) { Write-Host "Installed Desktop Runtime entry: $($entry.DisplayName)" }
     foreach ($bundle in ($runtimeEntries | Where-Object { $_.PSObject.Properties['QuietUninstallString'] })) {
         if ($bundle.QuietUninstallString -notmatch '^"([^"]+)"\s+(/uninstall /quiet)$') {
@@ -58,7 +59,24 @@ if ($RequireCleanRuntime) {
         if ($result.ExitCode -notin 0, 3010) { throw "Runtime removal failed with exit code $($result.ExitCode)." }
     }
 
-    # SDKs can also contribute unregistered Desktop Runtime trees on hosted runners.
+    # Visual Studio can leave a shared Desktop Runtime MSI registered after the bundle is removed.
+    $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
+    $desktopProducts = foreach ($product in $windowsInstaller.ProductsEx('', '', 4)) { # Machine context
+        $name = $product.InstallProperty('ProductName')
+        if ($name -match $runtimeName) {
+            [pscustomobject]@{ Name = $name; Code = $product.ProductCode() }
+        }
+    }
+    foreach ($product in $desktopProducts) {
+        Write-Host "Uninstalling Desktop Runtime MSI: $($product.Name) $($product.Code)"
+        $result = Start-Process (Join-Path $env:SystemRoot 'System32/msiexec.exe') `
+            -ArgumentList '/x', $product.Code, '/quiet', '/norestart' -Wait -PassThru
+        if ($result.ExitCode -notin 0, 3010) {
+            throw "Removal of $($product.Name) failed with exit code $($result.ExitCode)."
+        }
+    }
+
+    # Hide remaining SDK files only after all Desktop Runtime MSIs have been removed.
     $desktopShared = Join-Path $env:ProgramFiles 'dotnet/shared/Microsoft.WindowsDesktop.App'
     if (Test-Path -LiteralPath $desktopShared) {
         Get-ChildItem -LiteralPath $desktopShared -Directory -Filter '10.0.*' |
