@@ -1,8 +1,40 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Runtime.InteropServices;
 
 namespace RouteDesk.WireSock;
 
 internal sealed record Release(string Hash, int? Bytes = null);
+
+internal sealed record PackageRelease(string Sha256, int Bytes);
+internal sealed record ProductRelease(string Version, Dictionary<string, PackageRelease> Packages)
+{
+    public Release ForArchitecture(string architecture)
+    {
+        var package = Packages[architecture];
+        return new(package.Sha256, package.Bytes);
+    }
+}
+
+internal sealed record InstallerReleases(ProductRelease WireSock, ProductRelease DesktopRuntime, string MinimumDesktopRuntime)
+{
+    public static InstallerReleases Pinned { get; } = Load();
+
+    public static string WindowsArchitecture => RuntimeInformation.OSArchitecture switch
+    {
+        Architecture.X64 => "x64",
+        Architecture.Arm64 => "arm64",
+        Architecture.X86 => "x86",
+        _ => throw new WireSockException("UnsupportedWindows")
+    };
+
+    private static InstallerReleases Load()
+    {
+        using var manifest = typeof(InstallerReleases).Assembly.GetManifestResourceStream("InstallerReleases.json")!;
+        return JsonSerializer.Deserialize<InstallerReleases>(manifest,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    }
+}
 
 internal static class InstallerPackage
 {
@@ -23,6 +55,11 @@ internal static class InstallerPackage
     public static async Task<bool> Matches(string file, Release release)
     {
         await using var stream = File.OpenRead(file);
+        return await Matches(stream, release);
+    }
+
+    public static async Task<bool> Matches(Stream stream, Release release)
+    {
         if (stream.Length is 0 or > 160 * 1024 * 1024 ||
             (release.Bytes is int bytes && stream.Length != bytes)) return false;
         var digest = release.Hash.Length == 128
@@ -37,7 +74,7 @@ internal static class InstallerPackage
         if (installDesktop is not null)
         {
             int result = await installDesktop();
-            if (result is 3010 or 1641) return result;
+            if (result is 3010 or 1641 or 1602) return result;
             if (result != 0) throw new WireSockException("RuntimeSetupFailed");
         }
 

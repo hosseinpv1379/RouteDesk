@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Windows;
+using RouteDesk.WireSock;
 using Serilog;
 
 namespace RouteDesk.App;
@@ -9,8 +10,11 @@ namespace RouteDesk.App;
 internal static class Program
 {
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
+        if (args is ["--offline-setup", var operation, var architecture])
+            return OfflineInstallation.Run(operation, architecture).GetAwaiter().GetResult();
+
         if (args is [UpdateInstallation.PortableArgument, ..])
         {
             try { UpdateInstallation.ApplyPortable(args); }
@@ -19,14 +23,14 @@ internal static class Program
                 MessageBox.Show("Could not replace the portable RouteDesk executable.\nبه‌روزرسانی نسخهٔ قابل‌حمل انجام نشد.",
                     "RouteDesk", MessageBoxButton.OK, MessageBoxImage.Error);
             }
-            return;
+            return 0;
         }
 
         using var mutex = new Mutex(true, "Local\\RouteDesk.Desktop", out bool firstInstance);
         if (!firstInstance)
         {
             MessageBox.Show("RouteDesk is already running. Open it from the notification area.", "RouteDesk");
-            return;
+            return 0;
         }
         try
         {
@@ -42,5 +46,6 @@ internal static class Program
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally { Log.CloseAndFlush(); }
+        return 0;
     }
 }

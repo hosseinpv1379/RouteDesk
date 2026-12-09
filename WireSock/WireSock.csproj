@@ -4,4 +4,5 @@
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Core/Core.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Tests" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="InstallerReleases.json" LogicalName="InstallerReleases.json" /></ItemGroup>
 </Project>

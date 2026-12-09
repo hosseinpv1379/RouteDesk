@@ -7,6 +7,8 @@ param(
     [string] $PackageSource,
     [switch] $Offline,
     [switch] $Installer,
+    [switch] $OfflineInstaller,
+    [string] $PrerequisiteCache,
     [string] $InnoSetupCompiler
 )
 
@@ -15,7 +17,14 @@ Set-StrictMode -Version Latest
 $project = Join-Path $PSScriptRoot 'App/App.csproj'
 $output = Join-Path $PSScriptRoot 'product'
 $setupName = 'RouteDesk-Setup.exe'
-if ($Installer) {
+$offlineSetupName = 'RouteDesk-Offline-Setup.exe'
+if ($PrerequisiteCache -and -not $OfflineInstaller) {
+    throw '-PrerequisiteCache requires -OfflineInstaller.'
+}
+if ($OfflineInstaller -and (-not $IsWindows -or ($Offline -and -not $PrerequisiteCache))) {
+    throw 'The offline installer requires Windows for Authenticode validation, and -Offline requires -PrerequisiteCache.'
+}
+if ($Installer -or $OfflineInstaller) {
     if (@('win-x64', 'win-arm64', 'win-x86').Where({ $_ -notin $Runtime }).Count -gt 0) {
         throw 'Building Setup requires all three Windows runtimes.'
     }
@@ -33,6 +42,11 @@ if ($Installer) {
 $staging = Join-Path $output ('.stage-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Force -Path $staging
 try {
+    if ($OfflineInstaller) {
+        $prerequisites = Join-Path $staging 'prerequisites'
+        & (Join-Path $PSScriptRoot 'installer/Get-OfflinePayload.ps1') -Destination $prerequisites -Cache $PrerequisiteCache
+    }
+
     foreach ($rid in $Runtime) {
         $publish = Join-Path $staging $rid
         $options = @('publish', $project, '-c', 'Release', '-r', $rid, '--self-contained', 'true', '--disable-build-servers',
@@ -49,12 +63,21 @@ try {
         [IO.File]::Move($files[0].FullName, (Join-Path $staging "RouteDesk-$rid.exe"))
     }
 
-    if ($Installer) {
+    if ($Installer -or $OfflineInstaller) {
         $version = ([xml](Get-Content -Raw (Join-Path $PSScriptRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
         $script = Join-Path $PSScriptRoot 'installer/RouteDesk.iss'
-        & $InnoSetupCompiler "/DAppVersion=$version" "/DPayloadDir=$staging" "/O$staging" $script
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $setupName) -PathType Leaf)) {
-            throw 'RouteDesk installer compilation failed.'
+        $compilerArgs = @("/DAppVersion=$version", "/DPayloadDir=$staging", "/O$staging")
+        if ($Installer) {
+            & $InnoSetupCompiler @compilerArgs $script
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $setupName) -PathType Leaf)) {
+                throw 'RouteDesk installer compilation failed.'
+            }
+        }
+        if ($OfflineInstaller) {
+            & $InnoSetupCompiler @compilerArgs "/DOfflinePayloadDir=$prerequisites" $script
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $offlineSetupName) -PathType Leaf)) {
+                throw 'RouteDesk offline installer compilation failed.'
+            }
         }
     }
 
@@ -67,9 +90,13 @@ try {
     if ($Installer) {
         [IO.File]::Move((Join-Path $staging $setupName), (Join-Path $output $setupName), $true)
     }
+    if ($OfflineInstaller) {
+        [IO.File]::Move((Join-Path $staging $offlineSetupName), (Join-Path $output $offlineSetupName), $true)
+    }
 
     $executables = Get-ChildItem -LiteralPath $output -Filter 'RouteDesk-*.exe' |
-        Where-Object { $_.Name -like 'RouteDesk-win-*.exe' -or ($Installer -and $_.Name -eq $setupName) } |
+        Where-Object { $_.Name -like 'RouteDesk-win-*.exe' -or ($Installer -and $_.Name -eq $setupName) -or
+            ($OfflineInstaller -and $_.Name -eq $offlineSetupName) } |
         Sort-Object Name
     foreach ($exe in $executables) {
         $hashLines.Add(('{0}  {1}' -f (Get-FileHash -LiteralPath $exe.FullName).Hash.ToLowerInvariant(), $exe.Name))

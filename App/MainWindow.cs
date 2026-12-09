@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using RouteDesk.Core;
@@ -26,6 +27,7 @@ internal sealed partial class MainWindow : Window
 {
     private readonly MainViewModel vm;
     private readonly Forms.NotifyIcon tray;
+    private readonly System.Drawing.Icon trayIcon;
     private readonly DispatcherTimer timer;
     private readonly bool startInTray;
     private string page = "Home";
@@ -65,7 +67,13 @@ internal sealed partial class MainWindow : Window
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "RouteDesk", Visible = true };
+        Icon = new BitmapImage(new Uri("pack://application:,,,/Assets/RouteDesk.png"));
+        using (var iconStream = Application.GetResourceStream(new Uri("Assets/RouteDesk.ico", UriKind.Relative))?.Stream
+            ?? throw new InvalidOperationException("The RouteDesk icon resource is missing."))
+        {
+            trayIcon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize);
+        }
+        tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "RouteDesk", Visible = true };
         tray.DoubleClick += (_, _) => Reveal();
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         int ticks = 0;
@@ -99,6 +107,7 @@ internal sealed partial class MainWindow : Window
             timer.Stop();
             tray.ContextMenuStrip?.Dispose();
             tray.Dispose();
+            trayIcon.Dispose();
         };
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Hide(); };
     }
@@ -123,8 +132,8 @@ internal sealed partial class MainWindow : Window
         var nav = new Border { Background = theme.Rail, BorderBrush = theme.Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = sidebar };
         root.Children.Add(nav);
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 0, 31) };
-        var mark = new Border { Background = theme.Action, Width = 35, Height = 35, CornerRadius = new CornerRadius(10),
-            Margin = new Thickness(0, 0, 10, 0), Child = Glyph("\uE8AF", 17, theme.OnAction) };
+        var mark = new Image { Source = Icon, Width = 35, Height = 35, Margin = new Thickness(0, 0, 10, 0),
+            FlowDirection = FlowDirection.LeftToRight };
         brand.Children.Add(mark);
         var wordmark = Text("RouteDesk", 20, ink, FontWeights.Bold);
         wordmark.FlowDirection = FlowDirection.LeftToRight;

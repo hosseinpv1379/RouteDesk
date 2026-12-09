@@ -1,0 +1,56 @@
+{
+  "minimumDesktopRuntime": "10.0.12",
+  "wireSock": {
+    "version": "3.8.2.1",
+    "fileVersion": "3.8.2.1",
+    "signer": "The Anti-Cloud Corporation",
+    "packages": {
+      "x64": {
+        "url": "https://wiresock.net/_api/download-release.php?platform=windows_x64&product=wiresock-secure-connect&version=3.8.2.1",
+        "sha256": "BB46770C2BE2AF619AA08BC0F53F430088317AF0E966192B653F91E1E8483504",
+        "bytes": 17182072,
+        "machine": 34404
+      },
+      "arm64": {
+        "url": "https://wiresock.net/_api/download-release.php?platform=windows_arm64&product=wiresock-secure-connect&version=3.8.2.1",
+        "sha256": "0E6E2D4C2342D36F1102650720A223F80C46C154F5FD1B93814F05A18D9BC08F",
+        "bytes": 16333656,
+        "machine": 43620
+      },
+      "x86": {
+        "url": "https://wiresock.net/_api/download-release.php?platform=windows_x32&product=wiresock-secure-connect&version=3.8.2.1",
+        "sha256": "24A985C865F763C330022AFCDEC0D1EC545909E33934F5FF332E9A15770AE17A",
+        "bytes": 16394976,
+        "machine": 332
+      }
+    }
+  },
+  "desktopRuntime": {
+    "version": "10.0.15",
+    "fileVersion": "10.0.15.50000",
+    "signer": ".NET",
+    "packages": {
+      "x64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-x64.exe",
+        "sha256": "e61b030c1673edfa3c0844502eff83198c46af9e7df70dfc6e2efc5b11ea513a",
+        "sha512": "f838960962172f1a769c49fa600e6f60f56f8d08a28e3cb878890ffc2e3a7a2e1b65697588e23efa767b8b8e8523ec01f55e875120507dde16d9a0869102dab3",
+        "bytes": 60066584,
+        "machine": 332
+      },
+      "arm64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-arm64.exe",
+        "sha256": "ab46299e102bde89c8b8c19f5e53eb47064513f33bfd2d5fc84bf623fbf00b50",
+        "sha512": "b779fe1854152758e3dcce804df4be6ccea9c13507c764a42583db6817b0d34d05458dd9530a5b377de352e636b77485279391cfc8f9f7d95611e1c1ff659796",
+        "bytes": 54076376,
+        "machine": 332
+      },
+      "x86": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-x86.exe",
+        "sha256": "0f55fc79174ea8daa11c339fba629b286ba6cadbb920a77de366b408b15315a5",
+        "sha512": "9a6d83c00aa9e292085ca234c0074cff67070ae48832f64e9184b2f062b0af05052626bee633bd87e5df0837958435a5098d84e2e969a18cb43f3f65f73e0f74",
+        "bytes": 55617744,
+        "machine": 332
+      }
+    }
+  }
+}

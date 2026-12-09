@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -14,25 +13,19 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
 {
     public const string OfficialSite = "https://wiresock.net/wiresock-secure-connect/download";
     public const string License = "https://wiresock.net/license/wiresock_eula";
-    public const string RuntimeVersion = "10.0.15";
-    public static readonly Version MinimumVersion = new(3, 8, 2, 1);
-    internal static Release CurrentRelease() => RuntimeInformation.OSArchitecture switch
-    {
-        Architecture.X64 => new("BB46770C2BE2AF619AA08BC0F53F430088317AF0E966192B653F91E1E8483504", 17_182_072),
-        Architecture.X86 => new("24A985C865F763C330022AFCDEC0D1EC545909E33934F5FF332E9A15770AE17A", 16_394_976),
-        Architecture.Arm64 => new("0E6E2D4C2342D36F1102650720A223F80C46C154F5FD1B93814F05A18D9BC08F", 16_333_656),
-        _ => throw new WireSockException("UnsupportedWindows")
-    };
+    public static readonly string RuntimeVersion = InstallerReleases.Pinned.DesktopRuntime.Version;
+    public static readonly Version MinimumVersion = Version.Parse(InstallerReleases.Pinned.WireSock.Version);
+    private static readonly Version MinimumDesktopRuntime = Version.Parse(InstallerReleases.Pinned.MinimumDesktopRuntime);
 
-    private static Release DesktopRelease() => RuntimeInformation.OSArchitecture switch
-    {
-        Architecture.X64 => new("f838960962172f1a769c49fa600e6f60f56f8d08a28e3cb878890ffc2e3a7a2e1b65697588e23efa767b8b8e8523ec01f55e875120507dde16d9a0869102dab3"),
-        Architecture.X86 => new("9a6d83c00aa9e292085ca234c0074cff67070ae48832f64e9184b2f062b0af05052626bee633bd87e5df0837958435a5098d84e2e969a18cb43f3f65f73e0f74"),
-        Architecture.Arm64 => new("b779fe1854152758e3dcce804df4be6ccea9c13507c764a42583db6817b0d34d05458dd9530a5b377de352e636b77485279391cfc8f9f7d95611e1c1ff659796"),
-        _ => throw new WireSockException("UnsupportedWindows")
-    };
+    internal static Release CurrentRelease() =>
+        InstallerReleases.Pinned.WireSock.ForArchitecture(InstallerReleases.WindowsArchitecture);
 
-    public Installation? Detect()
+    internal static Release DesktopRelease() =>
+        InstallerReleases.Pinned.DesktopRuntime.ForArchitecture(InstallerReleases.WindowsArchitecture);
+
+    public Installation? Detect() => DetectInstallation();
+
+    internal static Installation? DetectInstallation()
     {
         return CandidateDirectories().Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase)
             .SelectMany(dir => new[] { dir, Path.Combine(dir, "command-line"), Path.Combine(dir, "bin") })
@@ -58,7 +51,7 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
                      Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                      Environment.GetEnvironmentVariable("ProgramW6432") })
         {
-            if (string.IsNullOrEmpty(root)) continue;
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
             foreach (var directory in Directory.EnumerateDirectories(root, "*WireSock*"))
                 yield return directory;
         }
@@ -66,6 +59,10 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
             using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            using var vendor = hive.OpenSubKey(@"Software\WireSock Foundation\WireSock Secure Connect");
+            if (vendor?.GetValue("InstallLocation") is string vendorLocation && Path.IsPathFullyQualified(vendorLocation))
+                yield return vendorLocation;
+
             using var key = hive.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
             if (key is null) continue;
             foreach (var name in key.GetSubKeyNames())
@@ -143,7 +140,7 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
         return new InstallPackageInfo(product, signature.Output.Trim(), new FileInfo(destination).Length);
     }
 
-    private static async Task<int> RunInstaller(string file, params string[] arguments)
+    internal static async Task<int> RunInstaller(string file, params string[] arguments)
     {
         var info = new ProcessStartInfo(file) { UseShellExecute = true, Verb = "runas" };
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
@@ -152,9 +149,9 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
         return process.ExitCode;
     }
 
-    private static bool HasDesktopRuntime()
+    internal static bool HasDesktopRuntime()
     {
-        var architecture = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        var architecture = InstallerReleases.WindowsArchitecture;
         foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
         {
             using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
@@ -172,7 +169,8 @@ public sealed partial class Dependency(string dataDirectory, IProcessRunner runn
     {
         string root = Path.Combine(location, "shared", framework);
         return Directory.Exists(root) && Directory.EnumerateDirectories(root).Any(directory =>
-            Version.TryParse(Path.GetFileName(directory), out var version) && version.Major == 10 &&
+            Version.TryParse(Path.GetFileName(directory), out var version) &&
+            version.Major == MinimumDesktopRuntime.Major && version >= MinimumDesktopRuntime &&
             File.Exists(Path.Combine(directory, runtimeFile)));
     }
 

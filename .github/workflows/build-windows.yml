@@ -7,12 +7,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      offline_installer:
+        description: Bundle the official WireSock and .NET installers in a separate offline Setup
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref }}-${{ inputs.offline_installer == true && 'offline' || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,7 +52,9 @@ jobs:
         run: dotnet run --project Tests/Tests.csproj --configuration Release
 
       - name: Build Windows installer and self-contained executables
-        run: ./Build-Product.ps1 -Installer
+        env:
+          BUILD_OFFLINE_INSTALLER: ${{ inputs.offline_installer }}
+        run: ./Build-Product.ps1 -Installer -OfflineInstaller:($env:BUILD_OFFLINE_INSTALLER -eq 'true')
 
       - name: Verify install to a custom directory and uninstall
         run: |
@@ -74,6 +81,7 @@ jobs:
           name: RouteDesk-windows
           path: |
             product/RouteDesk-Setup.exe
+            product/RouteDesk-Offline-Setup.exe
             product/RouteDesk-win-x64.exe
             product/RouteDesk-win-arm64.exe
             product/RouteDesk-win-x86.exe
@@ -82,6 +90,11 @@ jobs:
             product/ThirdPartyNotices.zip
           if-no-files-found: error
           compression-level: 0
+
+      - name: Test offline installation and reuse with network adapters disconnected
+        if: inputs.offline_installer == true
+        timeout-minutes: 10
+        run: ./installer/Test-OfflineSetup.ps1
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -115,5 +128,5 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "RouteDesk $RELEASE_TAG" \
-            --notes 'Use RouteDesk-Setup.exe to choose an installation folder on Windows. The installer automatically selects the x64, ARM64 or x86 build. Standalone executables are also included. WireSock is installed separately using the official offline package.' \
+            --notes 'این نسخه شامل لوگوی تازهٔ RouteDesk و راهنمای فارسی نصب و اتصال است. برای نصب روی ویندوز، RouteDesk-Setup.exe را اجرا کنید. نصب‌کننده معماری ویندوز را انتخاب می‌کند و فایل‌های قابل‌حمل x64، ARM64 و x86 نیز همراه نسخه هستند.' \
             "${files[@]}"
