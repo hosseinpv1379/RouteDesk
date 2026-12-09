@@ -14,6 +14,7 @@ $directory = Join-Path $env:RUNNER_TEMP 'RouteDesk Offline'
 $destination = Join-Path $directory 'Custom Install'
 $settingsFolder = Join-Path $env:LOCALAPPDATA 'RouteDesk'
 $settings = Join-Path $settingsFolder 'settings.json'
+$started = Get-Date
 
 function Invoke-Setup {
     param([string] $File, [string[]] $Extra, [int] $Expected, [string] $Log)
@@ -22,18 +23,30 @@ function Invoke-Setup {
     if (-not $process.WaitForExit(150000)) { throw "Setup timed out. Log: $Log" }
     if ($process.ExitCode -ne $Expected) {
         Get-Content -LiteralPath $Log -Tail 40
+        Get-ChildItem -LiteralPath $env:TEMP -File -Filter '*.log' |
+            Where-Object { $_.LastWriteTime -ge $started -and $_.Name -match 'Desktop|dotnet|WireSock' } |
+            Sort-Object LastWriteTime | Select-Object -Last 12 |
+            ForEach-Object {
+                Write-Host "Prerequisite log: $($_.Name)"
+                Get-Content -LiteralPath $_.FullName -Tail 35
+            }
+        Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64',
+            'HKLM:\SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64' -ErrorAction SilentlyContinue |
+            Select-Object PSPath, InstallLocation | Format-List
+        Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'dotnet/shared') -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory | Select-Object -ExpandProperty FullName }
         throw "Setup exited with $($process.ExitCode). Expected $Expected."
     }
 }
 
 if ($RequireCleanRuntime) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Runtime removal is intended for a disposable GitHub runner.' }
-    $runtimeBundles = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    $runtimeEntries = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.PSObject.Properties['DisplayName'] -and
-            $_.DisplayName -match '^Microsoft Windows Desktop Runtime - 10\..* \(x64\)$' -and
-            $_.PSObject.Properties['QuietUninstallString'] }
-    foreach ($bundle in $runtimeBundles) {
+            $_.DisplayName -match 'Windows Desktop Runtime\s*-\s*10\..*\(x64\)$' }
+    foreach ($entry in $runtimeEntries) { Write-Host "Installed Desktop Runtime entry: $($entry.DisplayName)" }
+    foreach ($bundle in ($runtimeEntries | Where-Object { $_.PSObject.Properties['QuietUninstallString'] })) {
         if ($bundle.QuietUninstallString -notmatch '^"([^"]+)"\s+(/uninstall /quiet)$') {
             throw "Unexpected uninstall command for $($bundle.DisplayName)."
         }
