@@ -61,18 +61,18 @@ if ($RequireCleanRuntime) {
 
     # Visual Studio can leave a shared Desktop Runtime MSI registered after the bundle is removed.
     $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
-    $desktopProducts = foreach ($product in $windowsInstaller.ProductsEx('', '', 4)) { # Machine context
-        $name = $product.InstallProperty('ProductName')
+    $desktopProducts = foreach ($msi in $windowsInstaller.ProductsEx('', '', 4)) { # Machine context
+        $name = $msi.InstallProperty('ProductName')
         if ($name -match $runtimeName) {
-            [pscustomobject]@{ Name = $name; Code = $product.ProductCode() }
+            [pscustomobject]@{ Name = $name; Code = $msi.ProductCode() }
         }
     }
-    foreach ($product in $desktopProducts) {
-        Write-Host "Uninstalling Desktop Runtime MSI: $($product.Name) $($product.Code)"
+    foreach ($msi in $desktopProducts) {
+        Write-Host "Uninstalling Desktop Runtime MSI: $($msi.Name) $($msi.Code)"
         $result = Start-Process (Join-Path $env:SystemRoot 'System32/msiexec.exe') `
-            -ArgumentList '/x', $product.Code, '/quiet', '/norestart' -Wait -PassThru
+            -ArgumentList '/x', $msi.Code, '/quiet', '/norestart' -Wait -PassThru
         if ($result.ExitCode -notin 0, 3010) {
-            throw "Removal of $($product.Name) failed with exit code $($result.ExitCode)."
+            throw "Removal of $($msi.Name) failed with exit code $($result.ExitCode)."
         }
     }
 
