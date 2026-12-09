@@ -72,11 +72,16 @@ if ($RequireCleanRuntime) {
     }
     foreach ($msi in $desktopProducts) {
         Write-Host "Uninstalling Desktop Runtime MSI: $($msi.Name) $($msi.Code)"
+        # A registered SDK dependency can otherwise make MSI skip removal on this disposable runner.
         $result = Start-Process (Join-Path $env:SystemRoot 'System32/msiexec.exe') `
-            -ArgumentList '/x', $msi.Code, '/quiet', '/norestart' -Wait -PassThru
+            -ArgumentList '/x', $msi.Code, '/quiet', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru
         if ($result.ExitCode -notin 0, 3010) {
             throw "Removal of $($msi.Name) failed with exit code $($result.ExitCode)."
         }
+    }
+    foreach ($msi in $windowsInstaller.ProductsEx('', '', 4)) {
+        $name = $msi.InstallProperty('ProductName')
+        if ($name -match $runtimeName) { throw "Desktop Runtime MSI is still registered after cleanup: $name" }
     }
 
     # Hide remaining SDK files only after all Desktop Runtime MSIs have been removed.
