@@ -28,6 +28,8 @@ function Invoke-Setup {
             Sort-Object LastWriteTime | Select-Object -Last 12 |
             ForEach-Object {
                 Write-Host "Prerequisite log: $($_.Name)"
+                Select-String -LiteralPath $_.FullName -Pattern '^\[.*\]i(?:101|102|103|201|207|299):' |
+                    ForEach-Object { Write-Host $_.Line }
                 Get-Content -LiteralPath $_.FullName -Tail 35
             }
         Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64',
@@ -41,10 +43,11 @@ function Invoke-Setup {
 
 if ($RequireCleanRuntime) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Runtime removal is intended for a disposable GitHub runner.' }
+    $runtimeName = '^Microsoft Windows Desktop Runtime\s+(?:-\s*)?10\.0\.\d+\s*\(x64\)$'
     $runtimeEntries = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.PSObject.Properties['DisplayName'] -and
-            $_.DisplayName -match 'Windows Desktop Runtime\s*-\s*10\..*\(x64\)$' }
+            $_.DisplayName -match $runtimeName }
     foreach ($entry in $runtimeEntries) { Write-Host "Installed Desktop Runtime entry: $($entry.DisplayName)" }
     foreach ($bundle in ($runtimeEntries | Where-Object { $_.PSObject.Properties['QuietUninstallString'] })) {
         if ($bundle.QuietUninstallString -notmatch '^"([^"]+)"\s+(/uninstall /quiet)$') {
@@ -54,11 +57,34 @@ if ($RequireCleanRuntime) {
         if ((Get-AuthenticodeSignature -LiteralPath $uninstaller).Status -ne 'Valid') {
             throw 'Cannot validate the installed .NET uninstaller.'
         }
+        Write-Host "Uninstalling Desktop Runtime bundle: $($bundle.DisplayName)"
         $result = Start-Process $uninstaller -ArgumentList '/uninstall /quiet /norestart' -Wait -PassThru
         if ($result.ExitCode -notin 0, 3010) { throw "Runtime removal failed with exit code $($result.ExitCode)." }
     }
 
-    # SDKs can also contribute unregistered Desktop Runtime trees on hosted runners.
+    # Visual Studio can leave a shared Desktop Runtime MSI registered after the bundle is removed.
+    $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
+    $desktopProducts = foreach ($msi in $windowsInstaller.ProductsEx('', '', 4)) { # Machine context
+        $name = $msi.InstallProperty('ProductName')
+        if ($name -match $runtimeName) {
+            [pscustomobject]@{ Name = $name; Code = $msi.ProductCode() }
+        }
+    }
+    foreach ($msi in $desktopProducts) {
+        Write-Host "Uninstalling Desktop Runtime MSI: $($msi.Name) $($msi.Code)"
+        # A registered SDK dependency can otherwise make MSI skip removal on this disposable runner.
+        $result = Start-Process (Join-Path $env:SystemRoot 'System32/msiexec.exe') `
+            -ArgumentList '/x', $msi.Code, '/quiet', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru
+        if ($result.ExitCode -notin 0, 3010) {
+            throw "Removal of $($msi.Name) failed with exit code $($result.ExitCode)."
+        }
+    }
+    foreach ($msi in $windowsInstaller.ProductsEx('', '', 4)) {
+        $name = $msi.InstallProperty('ProductName')
+        if ($name -match $runtimeName) { throw "Desktop Runtime MSI is still registered after cleanup: $name" }
+    }
+
+    # Hide remaining SDK files only after all Desktop Runtime MSIs have been removed.
     $desktopShared = Join-Path $env:ProgramFiles 'dotnet/shared/Microsoft.WindowsDesktop.App'
     if (Test-Path -LiteralPath $desktopShared) {
         Get-ChildItem -LiteralPath $desktopShared -Directory -Filter '10.0.*' |
