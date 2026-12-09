@@ -12,16 +12,23 @@ on:
         description: Bundle the official WireSock and .NET installers in a separate offline Setup
         type: boolean
         default: false
+      offline_artifact_run:
+        description: Test an existing offline build on a runner without Desktop Runtime 10
+        type: string
+      previous_release:
+        description: Optional release tag for testing an in-place upgrade
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}-${{ inputs.offline_installer == true && 'offline' || 'standard' }}
+  group: windows-${{ github.ref }}-${{ inputs.offline_artifact_run != '' && 'offline-retest' || inputs.offline_installer == true && 'offline' || 'standard' }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: inputs.offline_artifact_run == ''
     runs-on: windows-2025
     timeout-minutes: 20
 
@@ -95,6 +102,45 @@ jobs:
         if: inputs.offline_installer == true
         timeout-minutes: 10
         run: ./installer/Test-OfflineSetup.ps1
+
+  retest-offline:
+    if: github.event_name == 'workflow_dispatch' && inputs.offline_artifact_run != ''
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Check out test scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download the exact offline build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: RouteDesk-windows
+          path: product
+          run-id: ${{ inputs.offline_artifact_run }}
+          github-token: ${{ github.token }}
+
+      - name: Test the exact artifact on a clean Windows runner with networking disconnected
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+        run: |
+          $previous = ''
+          if ($env:PREVIOUS_RELEASE) {
+            $old = Join-Path $env:RUNNER_TEMP 'previous-release'
+            gh release download $env:PREVIOUS_RELEASE --repo $env:GITHUB_REPOSITORY --dir $old --pattern RouteDesk-Setup.exe --pattern SHA256SUMS.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous release.' }
+            $previous = Join-Path $old RouteDesk-Setup.exe
+            $sha256 = (Select-String -LiteralPath (Join-Path $old SHA256SUMS.txt) -Pattern '^[a-fA-F0-9]{64}  RouteDesk-Setup\.exe$').Line.Split(' ')[0]
+            if ((Get-FileHash -LiteralPath $previous).Hash -ine $sha256) { throw 'Previous installer checksum mismatch.' }
+          }
+          ./installer/Test-OfflineSetup.ps1 -RequireCleanRuntime -PreviousInstaller $previous
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
