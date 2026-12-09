@@ -28,6 +28,8 @@ function Invoke-Setup {
             Sort-Object LastWriteTime | Select-Object -Last 12 |
             ForEach-Object {
                 Write-Host "Prerequisite log: $($_.Name)"
+                Select-String -LiteralPath $_.FullName -Pattern '^\[.*\]i(?:101|102|103|201|207|299):' |
+                    ForEach-Object { Write-Host $_.Line }
                 Get-Content -LiteralPath $_.FullName -Tail 35
             }
         Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64',
@@ -41,7 +43,7 @@ function Invoke-Setup {
 
 if ($RequireCleanRuntime) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Runtime removal is intended for a disposable GitHub runner.' }
-    $runtimeName = '^Microsoft Windows Desktop Runtime\s*-\s*10\.0\.\d+\s*\(x64\)$'
+    $runtimeName = '^Microsoft Windows Desktop Runtime\s+(?:-\s*)?10\.0\.\d+\s*\(x64\)$'
     $runtimeEntries = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.PSObject.Properties['DisplayName'] -and
@@ -55,6 +57,7 @@ if ($RequireCleanRuntime) {
         if ((Get-AuthenticodeSignature -LiteralPath $uninstaller).Status -ne 'Valid') {
             throw 'Cannot validate the installed .NET uninstaller.'
         }
+        Write-Host "Uninstalling Desktop Runtime bundle: $($bundle.DisplayName)"
         $result = Start-Process $uninstaller -ArgumentList '/uninstall /quiet /norestart' -Wait -PassThru
         if ($result.ExitCode -notin 0, 3010) { throw "Runtime removal failed with exit code $($result.ExitCode)." }
     }
