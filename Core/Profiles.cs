@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace RouteDesk.Core;
 
@@ -31,8 +32,6 @@ public sealed class Settings
 
 public sealed class SettingsStore(string file)
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-
     public Settings Load()
     {
         if (!File.Exists(file))
@@ -43,7 +42,7 @@ public sealed class SettingsStore(string file)
     }
 
     private static Settings Read(string path) =>
-        JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), Options)
+        JsonSerializer.Deserialize(File.ReadAllText(path), SettingsJsonContext.Default.Settings)
         ?? throw new JsonException("Invalid settings.");
 
     public void Save(Settings settings)
@@ -54,7 +53,7 @@ public sealed class SettingsStore(string file)
         {
             using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, settings, Options);
+                JsonSerializer.Serialize(stream, settings, SettingsJsonContext.Default.Settings);
                 stream.Flush(flushToDisk: true);
             }
 
@@ -74,3 +73,7 @@ public sealed class SettingsStore(string file)
         finally { File.Delete(temporary); }
     }
 }
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Settings))]
+internal partial class SettingsJsonContext : JsonSerializerContext;

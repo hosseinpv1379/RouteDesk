@@ -12,13 +12,19 @@
 
 ## نصب روی ویندوز
 
-1. از صفحهٔ دانلود، در بخش **Assets** فایل `RouteDesk-Setup.exe` را بگیرید و اجرا کنید. در صفحهٔ انتخاب مسیر می‌توانید با **Browse** پوشهٔ نصب را تغییر دهید. نصب‌کننده خودش نسخهٔ مناسب ویندوز شما را انتخاب می‌کند.
+1. از صفحهٔ دانلود، در بخش **Assets** فایل `RouteDesk-Setup.exe` را بگیرید و اجرا کنید. نصب‌کننده معماری ویندوز را انتخاب می‌کند و اگر ‎.NET Desktop Runtime 10 سازگار از قبل نصب نباشد، آن را از مایکروسافت دانلود و نصب می‌کند. در صفحهٔ انتخاب مسیر می‌توانید با **Browse** پوشهٔ نصب را تغییر دهید.
 2. اگر WireSock Secure Connect نسخهٔ ۳٫۸٫۲٫۱ یا بالاتر از قبل نصب است، به مرحلهٔ بعد بروید. در غیر این صورت، WireSock را از سایت رسمی دانلود و نصب کنید. نصب‌کنندهٔ WireSock در صورت نیاز با اینترنت ‎.NET Desktop Runtime را هم نصب می‌کند. اگر ویندوز راه‌اندازی مجدد خواست، بعد از آن ادامه دهید. [دانلود WireSock Secure Connect](https://wiresock.net/wiresock-secure-connect/download) · [راهنمای نصب WireSock](https://wiresock.net/documentation/wiresock-secure-connect/how-to-setup.html)
 3. از منوی **Start**، برنامهٔ **RouteDesk** را باز کنید.
 
 ### نصب بدون اینترنت
 
-اگر فایل `RouteDesk-Offline-Setup.exe` را در اختیار دارید، آن را به کامپیوتر ویندوزی منتقل و اجرا کنید. فایل نصب، پیش‌نیازهای اتصال را همراه دارد و در صورت نیاز پس از پذیرش مجوزها آن‌ها را نصب می‌کند. اگر نصب‌کننده راه‌اندازی مجدد خواست، پس از آن همان فایل را دوباره اجرا کنید. برای استفاده از تونل بعد از نصب، کامپیوتر باید به سرور WireGuard دسترسی داشته باشد.
+فایل نصب آفلاین متناسب با نوع سیستم ویندوز را انتخاب کنید. نوع سیستم در **Settings → System → About → System type** نمایش داده می‌شود.
+
+- `RouteDesk-Offline-Setup-x64.exe` برای ویندوز ۶۴ بیتی Intel یا AMD
+- `RouteDesk-Offline-Setup-arm64.exe` برای ویندوز ARM64
+- `RouteDesk-Offline-Setup-x86.exe` برای ویندوز ۳۲ بیتی
+
+فایلی را که دانلود کردید به کامپیوتر مقصد منتقل و اجرا کنید. نصب‌کننده ‎.NET Desktop Runtime 10 و WireSock را همراه دارد و در صورت نیاز پس از پذیرش مجوزها آن‌ها را نصب می‌کند. برنامهٔ نصب‌شده از Runtime مشترک ویندوز استفاده می‌کند. اگر نصب‌کننده راه‌اندازی مجدد خواست، پس از آن همان فایل را دوباره اجرا کنید. برای استفاده از تونل بعد از نصب، کامپیوتر باید به سرور WireGuard دسترسی داشته باشد.
 
 ## اولین اتصال
 
@@ -46,10 +52,10 @@ dotnet run --project Tests/Tests.csproj -c Release
 pwsh -NoProfile -File ./Build-Product.ps1 -Installer
 ```
 
-خروجی شامل `RouteDesk-Setup.exe`، نسخه‌های قابل‌حمل x64، ARM64 و x86 و فایل `SHA256SUMS.txt` در پوشهٔ `product` است. برای انتشار فایل قابل‌حمل یک معماری از `-Runtime win-x64` استفاده کنید. اگر کامپایلر Inno Setup در مسیر دیگری است، آن را با `-InnoSetupCompiler` مشخص کنید.
+خروجی شامل `RouteDesk-Setup.exe`، نسخه‌های قابل‌حمل مستقل x64، ARM64 و x86 و فایل `SHA256SUMS.txt` در پوشهٔ `product` است. برای ساخت فقط فایل قابل‌حمل x64، `-Installer` را حذف و `-Runtime win-x64` را اضافه کنید. اگر کامپایلر Inno Setup در مسیر دیگری است، آن را با `-InnoSetupCompiler` مشخص کنید.
 
-برای ساخت نصب‌کنندهٔ آفلاین، `-OfflineInstaller` را اضافه کنید. اسکریپت شش بستهٔ رسمیِ [فهرست نسخه‌های ثابت](WireSock/InstallerReleases.json) را پیش از ساخت دریافت و اعتبارسنجی می‌کند. برای استفاده از کش، مسیر آن را با `-PrerequisiteCache` بدهید. این پوشه باید به‌ازای هر معماری `x64`، `arm64` و `x86` یک `WireSock-<arch>.exe` و یک `DesktopRuntime-<arch>.exe` داشته باشد. خروجی آفلاین با گزینهٔ `offline_installer` در اجرای دستی GitHub Actions هم در دسترس است. توزیع انتفاعی WireSock یا توزیع آن به مشتریان توسط نهاد تجاری تابع اجازهٔ کتبی ناشر است. [گردش‌کار ساخت ویندوز](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml) · [مجوز رسمی WireSock](https://wiresock.net/license/wiresock_eula)
+برای ساخت نصب‌کننده‌های آفلاین، `-OfflineInstaller` را اضافه کنید. برای ساخت فقط یک معماری، مثلاً `-OfflineInstaller -Runtime win-x64` را بدون `-Installer` بدهید. اسکریپت برای هر معماری انتخاب‌شده دو بستهٔ رسمیِ [فهرست نسخه‌های ثابت](WireSock/InstallerReleases.json) را دریافت و اعتبارسنجی می‌کند. برای استفاده از کش، مسیر آن را با `-PrerequisiteCache` بدهید. این پوشه برای هر معماری انتخاب‌شده به `WireSock-<arch>.exe` و `DesktopRuntime-<arch>.exe` نیاز دارد. خروجی آفلاین با گزینهٔ `offline_installer` در اجرای دستی GitHub Actions هم در دسترس است. توزیع انتفاعی WireSock یا توزیع آن به مشتریان توسط نهاد تجاری تابع اجازهٔ کتبی ناشر است. [گردش‌کار ساخت ویندوز](https://github.com/hosseinpv1379/RouteDesk/actions/workflows/build-windows.yml) · [مجوز رسمی WireSock](https://wiresock.net/license/wiresock_eula)
 
-برای امضای Setup، فایل‌های اجرایی را امضا کنید، ابزار `RouteDeskSign` را در Inno Setup پیکربندی کنید و `installer/RouteDesk.iss` را با `/DUseSigning` کامپایل کنید. [آزمون‌های نصب و مسیریابی روی ویندوز](Phase0/README.md)
+برای امضای Setup، ابزار `RouteDeskSign` را در Inno Setup پیکربندی کنید و `-UseSigning` را به فرمان ساخت نصب‌کننده اضافه کنید. [آزمون‌های نصب و مسیریابی روی ویندوز](Phase0/README.md)
 
 </details>

@@ -3,7 +3,7 @@
   #define PayloadDir "..\product"
 #endif
 #ifndef AppVersion
-  #define AppVersion GetVersionNumbersString(PayloadDir + "\RouteDesk-win-x64.exe")
+  #define AppVersion GetVersionNumbersString(PayloadDir + "\RouteDesk-Installed-x64.exe")
 #endif
 [Setup]
 AppId={{FF063920-2688-4B71-9573-19F4F4ECD243}
@@ -15,13 +15,23 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-ArchitecturesAllowed=x86compatible or arm64
 OutputDir=..\product
 #ifdef OfflinePayloadDir
-OutputBaseFilename=RouteDesk-Offline-Setup
+  #if TargetArchitecture == "x64"
+ArchitecturesAllowed=x64os
+  #elif TargetArchitecture == "arm64"
+ArchitecturesAllowed=arm64
+  #elif TargetArchitecture == "x86"
+ArchitecturesAllowed=x86os
+  #else
+    #error Invalid offline installer architecture
+  #endif
+OutputBaseFilename=RouteDesk-Offline-Setup-{#TargetArchitecture}
 LicenseFile={#OfflinePayloadDir}\Offline-Licenses.txt
 #else
+ArchitecturesAllowed=x86compatible or arm64
 OutputBaseFilename=RouteDesk-Setup
+LicenseFile=DotNet-Library-License.txt
 #endif
 Compression=lzma2
 WizardStyle=modern
@@ -34,15 +44,20 @@ SignedUninstaller=yes
 
 [Files]
 #ifdef OfflinePayloadDir
-Source: "{#PayloadDir}\RouteDesk-win-*.exe"; Flags: dontcopy
-Source: "{#OfflinePayloadDir}\WireSock-*.exe"; Flags: dontcopy
-Source: "{#OfflinePayloadDir}\DesktopRuntime-*.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\RouteDesk-Prerequisites-{#TargetArchitecture}.exe"; Flags: dontcopy
+Source: "{#OfflinePayloadDir}\WireSock-{#TargetArchitecture}.exe"; Flags: dontcopy
+Source: "{#OfflinePayloadDir}\DesktopRuntime-{#TargetArchitecture}.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\RouteDesk-Installed-{#TargetArchitecture}.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion
 Source: "WireSock-EULA.txt"; DestDir: "{app}\ThirdPartyNotices"
-Source: "DotNet-Library-License.txt"; DestDir: "{app}\ThirdPartyNotices"
+#else
+Source: "{#PayloadDir}\RouteDesk-Prerequisites-x64.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\RouteDesk-Prerequisites-arm64.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\RouteDesk-Prerequisites-x86.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\RouteDesk-Installed-x64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX64OS
+Source: "{#PayloadDir}\RouteDesk-Installed-arm64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsArm64
+Source: "{#PayloadDir}\RouteDesk-Installed-x86.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX86OS
 #endif
-Source: "{#PayloadDir}\RouteDesk-win-x64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX64OS
-Source: "{#PayloadDir}\RouteDesk-win-arm64.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsArm64
-Source: "{#PayloadDir}\RouteDesk-win-x86.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion; Check: IsX86OS
+Source: "DotNet-Library-License.txt"; DestDir: "{app}\ThirdPartyNotices"
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\ThirdPartyNotices\*.txt"; DestDir: "{app}\ThirdPartyNotices"
 
@@ -56,15 +71,11 @@ Filename: "{app}\RouteDesk.exe"; Description: "Open RouteDesk"; Flags: nowait po
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RouteDesk"; Flags: dontcreatekey uninsdeletevalue; Check: not IsAdminInstallMode
 
 [Code]
-#ifdef OfflinePayloadDir
 #include "OfflinePrerequisites.iss"
-#endif
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := (PageID = wpSelectDir) and (ExpandConstant('{param:RouteDeskUpdate|0}') = '1');
-#ifdef OfflinePayloadDir
   if PageID = wpLicense then
     Result := InitialProbe = 0;
-#endif
 end;

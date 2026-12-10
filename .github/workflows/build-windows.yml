@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       offline_installer:
-        description: Bundle the official WireSock and .NET installers in a separate offline Setup
+        description: Build offline installers for x64, ARM64 and x86 with the official prerequisites
         type: boolean
         default: false
       offline_artifact_run:
@@ -70,8 +70,12 @@ jobs:
           $setup = Start-Process ./product/RouteDesk-Setup.exe -ArgumentList $setupArguments -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Setup failed with exit code $($setup.ExitCode)." }
           $app = Join-Path $destination 'RouteDesk.exe'
-          if ((Get-FileHash $app).Hash -ne (Get-FileHash ./product/RouteDesk-win-x64.exe).Hash) {
+          if ((Get-FileHash $app).Hash -ne (Get-FileHash ./product/RouteDesk-Installed-x64.exe).Hash) {
             throw 'The custom installation does not contain the expected x64 executable.'
+          }
+          $probe = Start-Process $app -ArgumentList '--offline-setup probe-runtime x64' -PassThru
+          if (-not $probe.WaitForExit(30000) -or $probe.ExitCode -ne 0) {
+            throw 'The installed app could not start with the shared .NET Desktop Runtime.'
           }
           $uninstaller = Join-Path $destination 'unins000.exe'
           $result = Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
@@ -88,7 +92,9 @@ jobs:
           name: RouteDesk-windows
           path: |
             product/RouteDesk-Setup.exe
-            product/RouteDesk-Offline-Setup.exe
+            product/RouteDesk-Offline-Setup-*.exe
+            product/RouteDesk-Installed-x64.exe
+            product/RouteDesk-Prerequisites-x64.exe
             product/RouteDesk-win-x64.exe
             product/RouteDesk-win-arm64.exe
             product/RouteDesk-win-x86.exe
@@ -98,10 +104,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: Test offline installation and reuse with network adapters disconnected
+      - name: Test offline installation and reuse without .NET Desktop Runtime or network
         if: inputs.offline_installer == true
         timeout-minutes: 10
-        run: ./installer/Test-OfflineSetup.ps1
+        run: ./installer/Test-OfflineSetup.ps1 -RequireCleanRuntime
 
   retest-offline:
     if: github.event_name == 'workflow_dispatch' && inputs.offline_artifact_run != ''
