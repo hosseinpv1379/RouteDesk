@@ -341,11 +341,14 @@ internal sealed partial class MainWindow : Window
         connectionAction.MinWidth = 142;
         controls.Children.Add(Row(connectionAction, MakeButton("Check", () => Act(vm.Recheck))));
         var restore = MakeButton("Restore", () => Act(vm.Restore));
-        restore.IsEnabled = vm.Ready;
+        restore.IsEnabled = vm.SupportsNetworkLockRestore;
         restore.Style = theme.Navigation;
         restore.HorizontalAlignment = HorizontalAlignment.Left;
         restore.Margin = new Thickness(-7, 0, 0, 0);
         controls.Children.Add(restore);
+        if (vm.Selected?.Engine == ProfileEngine.WireGuard && vm.Status.Offline &&
+            !vm.SelectedEngineReady && vm.ConnectionBlockReason is { } blockReason)
+            Paragraph(controls, L(blockReason));
         if (vm.Selected?.Engine == ProfileEngine.Xray)
             Paragraph(controls, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
 
@@ -557,7 +560,45 @@ internal sealed partial class MainWindow : Window
         };
         card.Children.Add(list);
         if (vm.Selected is { } selected)
+        {
             Paragraph(card, L(selected.Engine == ProfileEngine.WireGuard ? "EngineWireGuard" : "EngineXray"));
+            if (selected.Engine == ProfileEngine.WireGuard && vm.SupportsFallbackConfig)
+            {
+                Heading(card, "FallbackConfig");
+                Paragraph(card, L("FallbackConfigNote"));
+                var candidates = vm.Settings.Profiles.Where(profile => profile.Engine == ProfileEngine.WireGuard &&
+                    profile.Id != selected.Id).ToArray();
+                var fallback = new ComboBox
+                {
+                    FlowDirection = vm.Persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+                    Background = theme.Panel,
+                    Foreground = ink,
+                    BorderBrush = theme.Line,
+                    FontSize = 13,
+                    Padding = new Thickness(10, 5, 10, 5),
+                    MinHeight = 38,
+                    Margin = new Thickness(0, 0, 0, 10),
+                    SelectedValuePath = "Tag"
+                };
+                fallback.Items.Add(new ComboBoxItem { Content = L("NoFallback"), Tag = "" });
+                foreach (var candidate in candidates)
+                    fallback.Items.Add(new ComboBoxItem { Content = candidate.Name, Tag = candidate.Id.ToString("D") });
+                fallback.SelectedValue = selected.FallbackProfileId?.ToString("D") ?? "";
+                fallback.SelectionChanged += async (_, _) =>
+                {
+                    Guid? selectedId = Guid.TryParse(fallback.SelectedValue as string, out var value) ? value : null;
+                    if (selectedId != selected.FallbackProfileId)
+                        await Act(() => vm.SetFallbackProfile(selectedId));
+                };
+                AutomationProperties.SetName(fallback, L("FallbackConfig"));
+                card.Children.Add(fallback);
+            }
+            else if (selected.Engine == ProfileEngine.WireGuard && selected.FallbackProfileId is not null)
+            {
+                Paragraph(card, L("FallbackUnsupported"));
+                card.Children.Add(Row(MakeButton("ClearFallback", () => Act(() => vm.SetFallbackProfile(null)))));
+            }
+        }
         var export = MakeButton("Export", Export);
         export.IsEnabled = vm.Selected?.Engine == ProfileEngine.WireGuard;
         card.Children.Add(Row(MakeButton("Rename", Rename), export,
@@ -809,6 +850,21 @@ internal sealed partial class MainWindow : Window
                 result.Foreground = theme.Warning;
             }
         }, true)));
+        Paragraph(card, L("NetworkReportPrivacy"));
+        card.Children.Add(Row(MakeButton("ExportNetworkReport", ExportNetworkReport)));
+    }
+
+    private Task ExportNetworkReport()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = L("ExportNetworkReport"),
+            FileName = "RouteDesk-network-report.txt",
+            Filter = "Text report (*.txt)|*.txt",
+            AddExtension = true,
+            DefaultExt = ".txt"
+        };
+        return dialog.ShowDialog(this) == true ? Act(() => vm.WriteNetworkReport(dialog.FileName)) : Task.CompletedTask;
     }
 
     private void Activity()
@@ -871,13 +927,29 @@ internal sealed partial class MainWindow : Window
         Heading(network, "TunnelOptions");
         if (vm.Selected?.Engine != ProfileEngine.Xray || vm.Status.State == TunnelState.Connected)
         {
-            Toggle(network, "KillSwitch", vm.Settings.KillSwitch, value => vm.Update(s => s.KillSwitch = value));
-            Toggle(network, "Adapter", vm.Settings.VirtualAdapter, value => vm.Update(s => s.VirtualAdapter = value));
+            if (vm.SupportsNetworkLock)
+                Toggle(network, "KillSwitch", vm.Settings.KillSwitch, value => vm.Update(s => s.KillSwitch = value));
+            else if (vm.Settings.KillSwitch)
+            {
+                Paragraph(network, L("NetworkLockUnsupported"));
+                network.Children.Add(Row(MakeButton("DisableUnsupportedNetworkLock", () =>
+                    Act(() => vm.Update(settings => settings.KillSwitch = false)))));
+            }
+            else if (vm.CliHelpInspected) Paragraph(network, L("NetworkLockUnavailable"));
+
+            if (vm.SupportsVirtualAdapter)
+                Toggle(network, "Adapter", vm.Settings.VirtualAdapter, value => vm.Update(s => s.VirtualAdapter = value));
+            else if (vm.CliHelpInspected && vm.Settings.VirtualAdapter)
+            {
+                Paragraph(network, L("VirtualAdapterUnsupported"));
+                network.Children.Add(Row(MakeButton("DisableUnsupportedAdapter", () =>
+                    Act(() => vm.Update(settings => settings.VirtualAdapter = false)))));
+            }
         }
         else
             Paragraph(network, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
         var restore = MakeButton("Restore", () => Act(vm.Restore));
-        restore.IsEnabled = vm.Ready;
+        restore.IsEnabled = vm.SupportsNetworkLockRestore;
         network.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)), restore));
 
         var updates = Card();
@@ -986,7 +1058,7 @@ internal sealed partial class MainWindow : Window
         }
         if (trayConnect is not null) trayConnect.Enabled = canConnect;
         if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
-        if (trayRestore is not null) trayRestore.Enabled = vm.Ready;
+        if (trayRestore is not null) trayRestore.Enabled = vm.SupportsNetworkLockRestore;
         tray.Text = "RouteDesk · " + L(stateKey);
         notification.Text = vm.Busy ? L("Busy") :
             vm.Notice is { } notice ? L(notice) : "";

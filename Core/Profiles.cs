@@ -13,6 +13,7 @@ public sealed class Profile
     // WireGuard is zero so profiles serialized before engine selection remain compatible.
     public ProfileEngine Engine { get; set; }
     public string ProtectedConfig { get; set; } = "";
+    public Guid? FallbackProfileId { get; set; }
     public List<string> Paths { get; set; } = [];
     public SplitMode Mode { get; set; }
     public TrafficAmount MeasuredTraffic { get; set; }

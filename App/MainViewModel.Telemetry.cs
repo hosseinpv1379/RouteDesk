@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using RouteDesk.Core;
 using RouteDesk.WireSock;
@@ -117,6 +118,16 @@ internal sealed partial class MainViewModel
             }
         }));
     }
+
+    public Task WriteNetworkReport(string file) => Execute("ExportNetworkReport", async () =>
+    {
+        var (endpointAddress, endpointProbe) = await ProbeEndpoint(SelectedEndpointHost, attempts: 3, timeoutMilliseconds: 500);
+        string report = NetworkReportFormatter.Format(DateTimeOffset.UtcNow, Status.State.ToString(), TunnelMtu,
+            Selected?.Engine == ProfileEngine.WireGuard ? SelectedTunnelDns.Count : null,
+            endpointAddress is not null, endpointProbe, Latency?.Milliseconds);
+        await File.WriteAllTextAsync(file, report, new UTF8Encoding(false));
+        Notice = "NetworkReportSaved";
+    });
 
     private void SetStatus(TunnelStatus status)
     {

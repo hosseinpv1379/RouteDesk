@@ -15,7 +15,7 @@ public enum TunnelConnectionPhase
 public interface ITunnelAdapter
 {
     Task<TunnelStatus> Status();
-    Task Connect(string name, bool networkLock, bool virtualAdapter);
+    Task Connect(string name, bool networkLock, bool virtualAdapter, string? fallbackConfigPath = null);
     Task Disconnect();
 }
 
@@ -41,12 +41,13 @@ public sealed class TunnelConnectionStateMachine
         Transition(next);
     }
 
-    public async Task Connect(ITunnelAdapter adapter, string name, bool networkLock, bool virtualAdapter)
+    public async Task Connect(ITunnelAdapter adapter, string name, bool networkLock, bool virtualAdapter,
+        string? fallbackConfigPath = null)
     {
         Transition(TunnelConnectionPhase.Connecting);
         try
         {
-            await adapter.Connect(name, networkLock, virtualAdapter);
+            await adapter.Connect(name, networkLock, virtualAdapter, fallbackConfigPath);
             Observe(await adapter.Status());
             if (Phase != TunnelConnectionPhase.Connected)
                 throw new WireSockException("ConnectFailed");

@@ -23,6 +23,7 @@ internal sealed partial class MainViewModel
     private readonly string dataDirectory;
     private readonly string logDirectory;
     private Cli? cli;
+    private bool cliHelpInspected;
     private readonly TunnelConnectionStateMachine connectionState = new();
     private bool polling;
     private bool reconnectingAutomatically;
@@ -64,7 +65,22 @@ internal sealed partial class MainViewModel
     public TunnelStatus Status { get; private set; } = new(TunnelState.Unknown);
     public TunnelConnectionPhase ConnectionPhase => connectionState.Phase;
     public bool Ready => cli is not null;
-    public bool SelectedEngineReady => Selected?.Engine == ProfileEngine.WireGuard && Ready;
+    public bool CliHelpInspected => cliHelpInspected;
+    public bool SupportsCliConnection => cli?.Capabilities.CanConnect == true;
+    public bool SupportsNetworkLock => CliHelpInspected && SupportsCliConnection && cli?.Capabilities.CanUseNetworkLock == true;
+    public bool SupportsNetworkLockRestore => SupportsNetworkLock;
+    public bool SupportsVirtualAdapter => CliHelpInspected && SupportsCliConnection && cli?.Capabilities.VirtualAdapter == true;
+    public bool SupportsFallbackConfig => CliHelpInspected && SupportsCliConnection && cli?.Capabilities.CanUseFallbackConfig == true;
+    public bool UnsupportedNetworkLockSaved => Settings.KillSwitch && !SupportsNetworkLock;
+    public bool UnsupportedAdapterSaved => Settings.VirtualAdapter && !SupportsVirtualAdapter;
+    public bool UnsupportedFallbackSaved => Selected?.FallbackProfileId is not null && !SupportsFallbackConfig;
+    public string? ConnectionBlockReason => !CliHelpInspected || !SupportsCliConnection ? "CliHelpUnavailable" :
+        UnsupportedNetworkLockSaved ? "NetworkLockUnsupported" :
+        UnsupportedAdapterSaved ? "VirtualAdapterUnsupported" :
+        UnsupportedFallbackSaved ? "FallbackUnsupported" :
+        Selected?.FallbackProfileId is Guid fallbackId && !Settings.Profiles.Any(profile =>
+            profile.Id == fallbackId && profile.Engine == ProfileEngine.WireGuard) ? "FallbackProfileMissing" : null;
+    public bool SelectedEngineReady => Selected?.Engine == ProfileEngine.WireGuard && Ready && ConnectionBlockReason is null;
     public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
         RuntimeInformation.OSArchitecture == Architecture.X64 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
     public bool Busy { get; private set; }
@@ -93,12 +109,35 @@ internal sealed partial class MainViewModel
     private async Task Detect(bool waitForService)
     {
         SetStatus(new(TunnelState.Unknown));
+        cliHelpInspected = false;
         for (int attempt = 0; attempt < (waitForService ? 5 : 1); attempt++)
         {
             var installed = dependency.Detect();
             cli = installed is { } info && info.Version >= Dependency.MinimumVersion ? new Cli(info.CliPath, runner) : null;
             if (cli is not null)
             {
+                try
+                {
+                    await cli.InspectHelp();
+                    cliHelpInspected = true;
+                }
+                catch (Exception e) when (e is WireSockException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+                {
+                    Notice = "CliHelpUnavailable";
+                    return;
+                }
+
+                if (!cli.Capabilities.CanConnect)
+                {
+                    Notice = "CliHelpUnavailable";
+                    if (cli.Capabilities.Status)
+                    {
+                        try { SetStatus(await cli.Status(waitForService ? TimeSpan.FromSeconds(3) : null)); }
+                        catch (WireSockException e) when (e.Message == "CliTimeout") { }
+                    }
+                    return;
+                }
+
                 try { SetStatus(await cli.Status(waitForService ? TimeSpan.FromSeconds(3) : null)); }
                 catch (WireSockException e) when (waitForService && e.Message == "CliTimeout") { }
                 if (Status.State != TunnelState.Unknown)
@@ -151,7 +190,7 @@ internal sealed partial class MainViewModel
             foreach (int delaySeconds in new[] { 1, 2, 4, 8, 16, 30 })
             {
                 await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-                if (!Settings.AutoReconnect || !Status.Offline || Selected?.Engine != ProfileEngine.WireGuard) return;
+                if (!Settings.AutoReconnect || !Status.Offline || !SelectedEngineReady) return;
                 await Execute("AutoReconnect", ConnectCore);
                 if (Status.State == TunnelState.Connected) return;
             }
@@ -176,11 +215,12 @@ internal sealed partial class MainViewModel
     }
 
     private Task AutoConnectIfConfigured() =>
-        Settings.AutoConnect && Selected is { Engine: ProfileEngine.WireGuard } && Status.Offline ? ConnectCore() : Task.CompletedTask;
+        Settings.AutoConnect && SelectedEngineReady && Status.Offline ? ConnectCore() : Task.CompletedTask;
 
     public Task Connect() => Execute("Connect", ConnectCore);
     public Task ReconnectWithVirtualAdapter() => Execute("Connect", async () =>
     {
+        if (!SupportsVirtualAdapter) throw new WireSockException("VirtualAdapterUnsupported");
         if (activeTelemetry is not { UsesVirtualAdapter: false } active || Status.State != TunnelState.Connected) return;
         Settings.VirtualAdapter = true;
         Save();
@@ -201,6 +241,7 @@ internal sealed partial class MainViewModel
     });
     public Task Restore() => Execute("RestoreInternet", async () =>
     {
+        if (!SupportsNetworkLockRestore) throw new WireSockException("NetworkLockUnsupported");
         await RequireCli().ResetNetworkLock();
         Notice = "ResetSent";
     });
@@ -210,6 +251,7 @@ internal sealed partial class MainViewModel
     private async Task ConnectCore(Profile profile)
     {
         if (profile.Engine == ProfileEngine.Xray) throw new ConfigException("XrayTunnelBlocked");
+        EnsureConnectCapabilities(profile);
         var client = RequireCli();
         var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
         var config = parsed.Render(profile.Mode, profile.Paths);
@@ -228,10 +270,37 @@ internal sealed partial class MainViewModel
 
         await ImportWireSockProfile(client, profile.WireSockName, config);
 
+        string? fallbackPath = null;
+        string? fallbackDirectory = null;
+        if (profile.FallbackProfileId is Guid fallbackId)
+        {
+            var fallback = Settings.Profiles.First(candidate => candidate.Id == fallbackId &&
+                candidate.Engine == ProfileEngine.WireGuard);
+            var fallbackConfig = WireGuardConfig.Parse(Unprotect(fallback.ProtectedConfig))
+                .Render(fallback.Mode, fallback.Paths);
+            fallbackDirectory = Path.Combine(dataDirectory, $"Tunnel-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(fallbackDirectory);
+            fallbackPath = Path.Combine(fallbackDirectory, fallback.WireSockName + ".conf");
+            try { await File.WriteAllTextAsync(fallbackPath, fallbackConfig, new UTF8Encoding(false)); }
+            catch
+            {
+                Directory.Delete(fallbackDirectory, recursive: true);
+                throw;
+            }
+        }
+
         bool virtualAdapter = Settings.VirtualAdapter;
         bool networkLock = Settings.KillSwitch;
-        try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter); }
-        finally { SetStatus(await client.Status()); }
+        try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter, fallbackPath); }
+        finally
+        {
+            try { SetStatus(await client.Status()); }
+            finally
+            {
+                if (fallbackDirectory is not null && Directory.Exists(fallbackDirectory))
+                    Directory.Delete(fallbackDirectory, recursive: true);
+            }
+        }
         if (Status.State == TunnelState.Connected)
         {
             activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter, networkLock);
@@ -247,6 +316,18 @@ internal sealed partial class MainViewModel
             };
         }
         Notice = "Connected";
+    }
+
+    private void EnsureConnectCapabilities(Profile profile)
+    {
+        if (!cliHelpInspected || !SupportsCliConnection) throw new WireSockException("CliHelpUnavailable");
+        if (Settings.KillSwitch && !SupportsNetworkLock) throw new WireSockException("NetworkLockUnsupported");
+        if (Settings.VirtualAdapter && !SupportsVirtualAdapter) throw new WireSockException("VirtualAdapterUnsupported");
+        if (profile.FallbackProfileId is not null && !SupportsFallbackConfig)
+            throw new WireSockException("FallbackUnsupported");
+        if (profile.FallbackProfileId is Guid id && !Settings.Profiles.Any(candidate =>
+                candidate.Id == id && candidate.Engine == ProfileEngine.WireGuard))
+            throw new WireSockException("FallbackProfileMissing");
     }
 
     private async Task ImportWireSockProfile(Cli client, string name, string config)
@@ -301,6 +382,17 @@ internal sealed partial class MainViewModel
         Save();
     });
 
+    public Task SetFallbackProfile(Guid? fallbackProfileId) => Execute("SetFallbackProfile", () =>
+    {
+        var profile = RequireProfile();
+        if (fallbackProfileId == profile.Id) throw new ConfigException("FallbackMustDiffer");
+        if (fallbackProfileId is Guid id && !Settings.Profiles.Any(candidate =>
+                candidate.Id == id && candidate.Engine == ProfileEngine.WireGuard))
+            throw new ConfigException("FallbackProfileMissing");
+        profile.FallbackProfileId = fallbackProfileId;
+        Save();
+    });
+
     public Task Delete() => Execute("DeleteProfile", async () =>
     {
         var profile = RequireProfile();
@@ -311,6 +403,8 @@ internal sealed partial class MainViewModel
             await client.Delete(profile.WireSockName);
             Settings.ManagedProfiles.Remove(profile.Id);
         }
+        foreach (var candidate in Settings.Profiles)
+            if (candidate.FallbackProfileId == profile.Id) candidate.FallbackProfileId = null;
         Settings.Profiles.Remove(profile);
         SelectCore(Settings.Profiles.FirstOrDefault());
     });
