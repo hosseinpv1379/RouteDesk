@@ -19,13 +19,14 @@ internal sealed class DeskTheme
         Muted = Paint(light ? "#536759" : "#ABBDAD");
         Line = Paint(light ? "#D5E0D7" : "#33463A");
         Accent = Paint(light ? "#216C41" : "#A7EB89");
-        Action = Paint(light ? "#A4EA91" : "#A7EB89");
+        Action = Accent;
         Alert = Paint(light ? "#A63123" : "#FFB0A3");
         Warning = Paint(light ? "#855600" : "#F3CC73");
-        OnAction = Paint("#122619");
+        OnAction = Paint(light ? "#FFFFFF" : "#122619");
         Hero = new LinearGradientBrush(((SolidColorBrush)Panel).Color,
             ((SolidColorBrush)Paint(light ? "#DFEFDF" : "#243B2B")).Color, new Point(0, .35), new Point(1, .7));
-        Primary = ButtonStyle(Action, Paint("#B6F4A4"), Paint("#92D681"), Action, OnAction);
+        Primary = ButtonStyle(Action,
+            Paint(light ? "#1A5835" : "#B6F4A4"), Paint(light ? "#174A2E" : "#92D681"), Action, OnAction);
         Secondary = ButtonStyle(Surface, Paint(light ? "#E0EBE1" : "#304134"), Inset, Line, Ink);
         Navigation = ButtonStyle(Brushes.Transparent, Surface, Inset, Brushes.Transparent, Muted);
         SelectedNavigation = ButtonStyle(Surface, Paint(light ? "#E0EBE1" : "#304134"), Inset, Line, Accent);
@@ -73,7 +74,7 @@ internal sealed class DeskTheme
         style.Setters.Add(new Setter(Control.BackgroundProperty, normal));
         style.Setters.Add(new Setter(Control.BorderBrushProperty, border));
         style.Setters.Add(new Setter(Control.ForegroundProperty, text));
-        var template = ContentTemplate(typeof(Button), radius: 11);
+        var template = ContentTemplate(typeof(Button), radius: DeskTokens.ControlRadius);
         Trigger(template, UIElement.IsMouseOverProperty, true, Border.BackgroundProperty, hover);
         Trigger(template, ButtonBase.IsPressedProperty, true, Border.BackgroundProperty, pressed);
         Decorate(template);
@@ -84,7 +85,7 @@ internal sealed class DeskTheme
     private Style ChoiceStyle()
     {
         var style = new Style(typeof(RadioButton));
-        var template = ContentTemplate(typeof(RadioButton), radius: 10);
+        var template = ContentTemplate(typeof(RadioButton), radius: DeskTokens.ControlRadius);
         Trigger(template, UIElement.IsMouseOverProperty, true, Border.BackgroundProperty, Surface);
         Trigger(template, ToggleButton.IsCheckedProperty, true, Border.BackgroundProperty, Surface);
         Trigger(template, ToggleButton.IsCheckedProperty, true, Border.BorderBrushProperty, Accent);

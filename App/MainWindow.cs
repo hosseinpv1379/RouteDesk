@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -55,22 +57,25 @@ internal sealed partial class MainWindow : Window
     private Forms.ToolStripMenuItem? trayDisconnect;
     private Forms.ToolStripMenuItem? trayRestore;
     private int logLevel;
+    private bool closingAfterDisconnect;
+    private StackPanel? sessionHistoryHost;
+    private Guid? renderedSessionId;
+    private int renderedSessionCount = -1;
 
-    public MainWindow(MainViewModel model, bool startInTray)
+    public MainWindow(MainViewModel model, bool startInTray, bool initialize = true)
     {
         vm = model;
         this.startInTray = startInTray;
         Title = "RouteDesk";
-        Width = 1110;
+        Width = 1120;
         Height = 760;
-        MinWidth = 770;
-        MinHeight = 540;
+        MinWidth = DeskTokens.WindowMinWidth;
+        MinHeight = DeskTokens.WindowMinHeight;
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Icon = new BitmapImage(new Uri("pack://application:,,,/Assets/RouteDesk.png"));
-        using (var iconStream = Application.GetResourceStream(new Uri("Assets/RouteDesk.ico", UriKind.Relative))?.Stream
-            ?? throw new InvalidOperationException("The RouteDesk icon resource is missing."))
+        Icon = LoadBitmap("Assets/RouteDesk.png");
+        using (var iconStream = OpenAsset("Assets/RouteDesk.ico"))
         {
             trayIcon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize);
         }
@@ -81,27 +86,55 @@ internal sealed partial class MainWindow : Window
         timer.Tick += (_, _) =>
         {
             _ = vm.SampleTelemetry();
-            if (++ticks % 3 == 0) _ = vm.Poll();
+            if (++ticks % 3 == 0)
+            {
+                _ = vm.Poll();
+                _ = vm.MonitorGameProcesses();
+            }
         };
         vm.Changed += UpdateLive;
+        PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == Key.G && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+            {
+                args.Handled = true;
+                _ = Act(PrimaryAction);
+            }
+        };
 
         Build();
         SourceInitialized += (_, _) => ApplyCaptionColors(this);
         Loaded += async (_, _) =>
         {
             if (this.startInTray) Hide();
-            await Act(() => vm.Initialize(ConfirmInstall));
+            if (initialize) await Act(() => vm.Initialize(ConfirmInstall));
             timer.Start();
         };
-        Closing += (_, args) =>
+        Closing += async (_, args) =>
         {
-            if (!vm.Busy)
+            if (closingAfterDisconnect)
             {
                 vm.FlushTraffic();
                 return;
             }
-            args.Cancel = true;
-            Tell("WorkingClose");
+            if (vm.Busy)
+            {
+                args.Cancel = true;
+                Tell("WorkingClose");
+                return;
+            }
+            if (vm.HasManagedConnection)
+            {
+                args.Cancel = true;
+                await Act(vm.Disconnect);
+                if (vm.Status.Offline && !vm.HasManagedConnection)
+                {
+                    closingAfterDisconnect = true;
+                    Close();
+                }
+                return;
+            }
+            vm.FlushTraffic();
         };
         Closed += (_, _) =>
         {
@@ -114,18 +147,70 @@ internal sealed partial class MainWindow : Window
     }
 
     private string L(string key) => Labels.Render(key, vm.Persian);
+
+    private static Uri ResourceUri(string relativePath)
+    {
+        string file = Path.Combine(AppContext.BaseDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        if (File.Exists(file)) return new Uri(file, UriKind.Absolute);
+        string fallback = Path.GetFileName(relativePath);
+        foreach (string candidate in new[] { relativePath, fallback })
+        {
+            try
+            {
+                using var stream = Application.GetResourceStream(new Uri(candidate, UriKind.Relative))?.Stream;
+                if (stream is not null) return new Uri("pack://application:,,,/" + candidate, UriKind.Absolute);
+            }
+            catch (IOException) { }
+        }
+        throw new IOException("A required RouteDesk resource is missing.");
+    }
+
+    private static Stream OpenAsset(string relativePath)
+    {
+        var uri = ResourceUri(relativePath);
+        if (uri.IsFile) return File.OpenRead(uri.LocalPath);
+        return Application.GetResourceStream(uri)?.Stream ?? throw new IOException("A required RouteDesk resource is missing.");
+    }
+
+    private static BitmapImage LoadBitmap(string relativePath)
+    {
+        using var stream = OpenAsset(relativePath);
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit();
+        bitmap.CacheOption = BitmapCacheOption.OnLoad;
+        bitmap.StreamSource = stream;
+        bitmap.EndInit();
+        return bitmap;
+    }
+
+    private static Uri FontResourceBase()
+    {
+        foreach (string candidate in new[] { "Assets/Fonts/vazirmatn-nl-regular.ttf", "vazirmatn-nl-regular.ttf" })
+        {
+            try
+            {
+                using var stream = Application.GetResourceStream(new Uri(candidate, UriKind.Relative))?.Stream;
+                if (stream is not null)
+                    return new Uri("pack://application:,,,/" + candidate[..(candidate.LastIndexOf('/') + 1)], UriKind.Absolute);
+            }
+            catch (IOException) { }
+        }
+        return new Uri("pack://application:,,,/Assets/Fonts/");
+    }
     private void Build()
     {
         theme = new DeskTheme(vm.Settings.LightTheme);
+        sessionHistoryHost = null;
+        renderedSessionCount = -1;
+        renderedSessionId = null;
         Background = theme.Canvas;
         Foreground = ink;
-        FontFamily = new FontFamily(new Uri("pack://application:,,,/RouteDesk;component/Assets/Fonts/"),
-            "./#Fira Code, ./#Vazirmatn NL");
+        FontFamily = new FontFamily(FontResourceBase(), DeskTokens.FontFallback);
         FlowDirection = vm.Persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         ApplyCaptionColors(this);
 
         var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(206) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Content = root;
 
@@ -144,8 +229,8 @@ internal sealed partial class MainWindow : Window
         sidebar.Children.Add(brand);
         var navButtons = new StackPanel();
         sidebar.Children.Add(navButtons);
-        foreach (var (item, icon) in new[] { ("Home", "\uE80F"), ("Profiles", "\uE8A5"),
-                     ("Routes", "\uE968"), ("Logs", "\uE9D9"), ("Settings", "\uE713") })
+        foreach (var (item, icon) in new[] { ("Home", "\uE80F"), ("Games", "\uE7FC"),
+                     ("Servers", "\uE968"), ("Network", "\uE774"), ("Logs", "\uE9D9"), ("Settings", "\uE713") })
         {
             var button = MakeButton(item, () => Navigate(item));
             button.Style = item == page ? theme.SelectedNavigation : theme.Navigation;
@@ -182,8 +267,9 @@ internal sealed partial class MainWindow : Window
         body.Children.Add(header);
         switch (page)
         {
-            case "Profiles": Profiles(); break;
-            case "Routes": Routes(); break;
+            case "Servers": Profiles(); break;
+            case "Games": GamesAndApps(); break;
+            case "Network": NetworkAnalyzer(); break;
             case "Logs": Activity(); break;
             case "Settings": Settings(); break;
             default: Home(); break;
@@ -208,6 +294,7 @@ internal sealed partial class MainWindow : Window
     {
         if (!vm.Ready && vm.Selected?.Engine != ProfileEngine.Xray)
         {
+            Onboarding();
             var card = Card();
             card.Children.Add(IconTile("\uE896"));
             Heading(card, "MissingEngine");
@@ -222,6 +309,14 @@ internal sealed partial class MainWindow : Window
             Paragraph(setupDetails, L("Terms"));
             setupDetails.Children.Add(Row(MakeButton("Eula", () => OpenLink(Dependency.License))));
             card.Children.Add(new Expander { Header = L("SetupDetails"), Content = setupDetails, Foreground = muted });
+            AddSessionHistory();
+            return;
+        }
+
+        if (vm.Settings.Profiles.Count == 0)
+        {
+            Onboarding();
+            AddSessionHistory();
             return;
         }
 
@@ -266,11 +361,88 @@ internal sealed partial class MainWindow : Window
         for (int i = 0; i < 3; i++)
             metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Metric(metrics, 0, "\uE8A5", "Active", vm.Selected?.Name ?? L("NoProfile"));
-        external = Metric(metrics, 1, "\uE774", "External", "—");
+        external = Metric(metrics, 1, "\uE774", "External", L("UnknownMetric"));
         external.FlowDirection = FlowDirection.LeftToRight;
         Metric(metrics, 2, "\uE968", "Count", (vm.Selected?.Paths.Count ?? 0).ToString());
         body.Children.Add(metrics);
         if (vm.Selected?.Engine != ProfileEngine.Xray || vm.TracksConnection) AddTelemetry();
+        AddSessionHistory();
+    }
+
+    private void AddSessionHistory()
+    {
+        var card = Card(new Thickness(0, 13, 0, 0));
+        Heading(card, "SessionHistory");
+        Paragraph(card, L("SessionHistoryNote"));
+        if (vm.RecentSessions.Count == 0)
+        {
+            sessionHistoryHost = new StackPanel();
+            card.Children.Add(sessionHistoryHost);
+            RefreshSessionHistory();
+            return;
+        }
+        sessionHistoryHost = new StackPanel();
+        card.Children.Add(sessionHistoryHost);
+        RefreshSessionHistory();
+    }
+
+    private void RefreshSessionHistory()
+    {
+        if (sessionHistoryHost is null) return;
+        var sessions = vm.RecentSessions;
+        Guid? latestId = sessions.FirstOrDefault()?.Id;
+        if (renderedSessionCount == sessions.Count && renderedSessionId == latestId) return;
+        renderedSessionCount = sessions.Count;
+        renderedSessionId = latestId;
+        sessionHistoryHost.Children.Clear();
+        if (sessions.Count == 0)
+        {
+            var empty = Text(L("NoSessionHistory"), 13, muted);
+            empty.Margin = new Thickness(0, 3, 0, 0);
+            sessionHistoryHost.Children.Add(empty);
+            return;
+        }
+        foreach (var session in sessions)
+        {
+            var row = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            row.Children.Add(Text(session.ProfileName + " · " + session.StartedUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
+                13, ink, FontWeights.SemiBold));
+            row.Children.Add(Text(string.Format(CultureInfo.CurrentCulture, L("SessionCompare"),
+                SessionProbeText(session.Before), SessionProbeText(session.After)), 12, muted));
+            string traffic = session.Traffic is { } amount
+                ? Bytes(amount.Received + amount.Sent) : L("UnknownMetric");
+            TimeSpan duration = session.EndedUtc >= session.StartedUtc ? session.EndedUtc - session.StartedUtc : TimeSpan.Zero;
+            row.Children.Add(Text(string.Format(CultureInfo.CurrentCulture, L("SessionResult"),
+                duration.ToString("hh\\:mm\\:ss", CultureInfo.InvariantCulture), traffic), 12, muted));
+            sessionHistoryHost.Children.Add(row);
+        }
+    }
+
+    private string SessionProbeText(TunnelProbeSummary? summary)
+    {
+        if (summary is null) return L("UnknownMetric");
+        string average = summary.AverageMilliseconds is { } rtt ? Unit(rtt, "ms") : L("NoEndpointRepliesShort");
+        string jitter = summary.JitterMilliseconds is { } value ? Unit(value, "ms") : L("UnknownMetric");
+        return string.Format(CultureInfo.CurrentCulture, L("SessionProbeSummary"), average, jitter,
+            summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
+    }
+
+    private void Onboarding()
+    {
+        var card = Card();
+        Heading(card, "GetStarted");
+        bool installed = vm.Ready;
+        bool imported = vm.Settings.Profiles.Any(profile => profile.Engine == ProfileEngine.WireGuard);
+        bool gameSelected = vm.Settings.GamePreferences.Any(preference => preference.ProfileId is not null);
+        foreach (var (done, key) in new[] { (installed, "StepInstall"), (imported, "StepImport"), (gameSelected, "StepChooseGame") })
+        {
+            var line = Text((done ? "✓  " : "○  ") + L(key), 14, done ? theme.Accent : ink,
+                done ? FontWeights.SemiBold : FontWeights.Normal);
+            line.Margin = new Thickness(0, 4, 0, 4);
+            card.Children.Add(line);
+        }
+        card.Children.Add(Row(MakeButton("ImportProfile", () => Navigate("Servers")),
+            MakeButton("ChooseGame", () => Navigate("Games"))));
     }
 
     private void AddTelemetry()
@@ -339,6 +511,42 @@ internal sealed partial class MainWindow : Window
             card.Children.Add(EmptyState("\uE8A5", "NoProfile", "ImportHint"));
             return;
         }
+        Heading(card, "EndpointQuality");
+        Paragraph(card, L("EndpointQualityNote"));
+        var probeResult = Text(L("UnknownMetric"), 13, muted);
+        probeResult.Margin = new Thickness(0, 0, 0, 8);
+        card.Children.Add(probeResult);
+        var probeRows = new StackPanel();
+        card.Children.Add(probeRows);
+        card.Children.Add(Row(MakeButton("TestAllServers", async () =>
+        {
+            probeResult.Text = L("ProbeRunning");
+            probeResult.Foreground = muted;
+            IReadOnlyList<ServerProbeReading> measurements;
+            try { measurements = await vm.ProbeServers(); }
+            catch (Exception e) when (e is SocketException or InvalidOperationException or ArgumentException)
+            {
+                probeResult.Text = L("NoEndpointReplies");
+                return;
+            }
+            probeRows.Children.Clear();
+            foreach (var measurement in measurements)
+            {
+                string average = measurement.Summary.AverageMilliseconds is double ms ? Unit(ms, "ms") : L("UnknownMetric");
+                string jitterValue = measurement.Summary.JitterMilliseconds is double spread ? Unit(spread, "ms") : L("UnknownMetric");
+                var line = Text(string.Format(CultureInfo.CurrentCulture, "{0} · {1} · {2} · {3}% {4}",
+                    measurement.ProfileName, average, jitterValue,
+                    measurement.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture), L("Lost")), 13, ink);
+                probeRows.Children.Add(line);
+            }
+            var best = measurements.Where(item => item.Summary.AverageMilliseconds is not null)
+                .OrderBy(item => item.Summary.FailurePercent).ThenBy(item => item.Summary.AverageMilliseconds).FirstOrDefault();
+            probeResult.Text = best is null ? L("NoEndpointReplies") : string.Format(CultureInfo.CurrentCulture,
+                L("BestEndpoint"), best.ProfileName, Unit(best.Summary.AverageMilliseconds!.Value, "ms"),
+                best.Summary.JitterMilliseconds is double jitter ? Unit(jitter, "ms") : L("UnknownMetric"),
+                best.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
+            probeResult.Foreground = best is null ? muted : theme.Accent;
+        }, true)));
         var list = MakeList(vm.Settings.Profiles, 225);
         list.DisplayMemberPath = nameof(Profile.Name);
         list.SelectedItem = vm.Selected;
@@ -359,8 +567,25 @@ internal sealed partial class MainWindow : Window
             })));
     }
 
-    private void Routes()
+    private void GamesAndApps()
     {
+        InstalledGame[] detected = [];
+        var discovery = Card();
+        Heading(discovery, "DetectedGames");
+        Paragraph(discovery, L("GameDetectionNote"));
+        var search = Input("", 36);
+        AutomationProperties.SetName(search, L("SearchGames"));
+        discovery.Children.Add(search);
+        var gameList = new StackPanel();
+        discovery.Children.Add(gameList);
+        var scanStatus = Text(L("GameScan"), 12, muted);
+        discovery.Children.Add(scanStatus);
+        var refresh = MakeButton("Refresh", () => LoadInstalledGames(gameList, scanStatus, search.Text,
+            games => { detected = games; vm.CacheInstalledGames(games); }));
+        discovery.Children.Insert(2, Row(refresh));
+        search.TextChanged += (_, _) => RenderGames(gameList, scanStatus, search.Text, detected);
+        _ = LoadInstalledGames(gameList, scanStatus, "", games => { detected = games; vm.CacheInstalledGames(games); });
+
         var card = Card();
         if (vm.Selected is not { } profile)
         {
@@ -370,6 +595,7 @@ internal sealed partial class MainWindow : Window
             if (!vm.XrayArchitectureSupported) Paragraph(card, L("UnsupportedXrayArchitecture"));
             return;
         }
+        Heading(card, "SelectedGameProfileRoutes");
         Paragraph(card, L(profile.Engine == ProfileEngine.WireGuard ? "EngineWireGuard" : "EngineXray"));
         if (profile.Engine == ProfileEngine.Xray)
         {
@@ -412,6 +638,179 @@ internal sealed partial class MainWindow : Window
         routes.Children.Add(Row(remove));
     }
 
+    private async Task LoadInstalledGames(StackPanel host, TextBlock status, string query,
+        Action<InstalledGame[]>? publish = null)
+    {
+        status.Text = L("GameScan");
+        status.Visibility = Visibility.Visible;
+        try
+        {
+            var games = await Task.Run(InstalledGames.Discover);
+            publish?.Invoke(games);
+            if (page == "Games") RenderGames(host, status, query, games);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            host.Children.Clear();
+            host.Children.Add(EmptyState("\uE783", "GameScanFailed", "TryAgain"));
+            status.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RenderGames(StackPanel host, TextBlock status, string query, InstalledGame[] games)
+    {
+        status.Visibility = Visibility.Visible;
+        host.Children.Clear();
+        var preferences = vm.Settings.GamePreferences.ToDictionary(item => item.Key, StringComparer.OrdinalIgnoreCase);
+        var matches = games.Where(game => string.IsNullOrWhiteSpace(query) ||
+                game.Name.Contains(query.Trim(), StringComparison.CurrentCultureIgnoreCase) ||
+                game.Platform.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(game => preferences.TryGetValue(game.Key, out var item) && item.Favorite)
+            .ThenBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+        if (matches.Length == 0)
+        {
+            host.Children.Add(EmptyState("\uE7FC", games.Length == 0 ? "NoGames" : "NoGameMatches", "AddGamesManually"));
+            status.Text = games.Length == 0 ? L("NoGames") : L("NoGameMatches");
+            return;
+        }
+
+        foreach (var game in matches)
+        {
+            preferences.TryGetValue(game.Key, out var preference);
+            var item = new StackPanel();
+            var top = new DockPanel();
+            var favorite = MakeButton(preference?.Favorite == true ? "UnfavoriteGame" : "FavoriteGame",
+                () => Act(() => vm.SetGameFavorite(game.Key, game.Name, preference?.Favorite != true), rebuild: true));
+            DockPanel.SetDock(favorite, Dock.Right);
+            top.Children.Add(favorite);
+            var details = new StackPanel();
+            details.Children.Add(Text(game.Name, 15, ink, FontWeights.SemiBold));
+            details.Children.Add(Text(game.Platform, 12, muted));
+            top.Children.Add(details);
+            item.Children.Add(top);
+            var folder = Input(game.InstallDirectory, 34);
+            folder.IsReadOnly = true;
+            folder.FlowDirection = FlowDirection.LeftToRight;
+            AutomationProperties.SetName(folder, L("GameInstallFolder"));
+            item.Children.Add(folder);
+
+            var templates = vm.Settings.Profiles.Where(profile => profile.Engine == ProfileEngine.WireGuard).ToArray();
+            if (templates.Length == 0)
+                Paragraph(item, L("NoWireGuardForGame"));
+            else
+            {
+                var selectedTemplate = templates.FirstOrDefault(profile => profile.Id == preference?.ProfileId);
+                if (selectedTemplate is null && vm.Selected is { Engine: ProfileEngine.WireGuard } selected)
+                    selectedTemplate = selected;
+                var choice = new ComboBox
+                {
+                    ItemsSource = templates,
+                    DisplayMemberPath = nameof(Profile.Name),
+                    SelectedItem = selectedTemplate ?? templates[0],
+                    MinHeight = 34,
+                    Margin = new Thickness(0, 5, 0, 4),
+                    MaxDropDownHeight = 180
+                };
+                AutomationProperties.SetName(choice, L("ChooseServer"));
+                item.Children.Add(choice);
+                var assigned = templates.FirstOrDefault(profile => profile.Id == preference?.ProfileId);
+                Toggle(item, "GameAutoLifecycle", preference?.AutoConnect == true,
+                    enabled => Act(() => vm.SetGameAutoLifecycle(game, enabled)));
+                item.Children.Add(Row(MakeButton(assigned is null ? "CreateGameProfile" : "OpenGameProfile", async () =>
+                {
+                    var target = assigned is null ? choice.SelectedItem as Profile : assigned;
+                    if (target is null) return;
+                    if (assigned is null) await Act(() => vm.CreateGameProfile(game, target.Id));
+                    else await Act(() => vm.Select(target));
+                }, assigned is null)));
+            }
+            host.Children.Add(Tile(item, theme.Inset, new Thickness(13)));
+        }
+        status.Text = string.Format(CultureInfo.CurrentCulture, L("GameCount"), matches.Length);
+    }
+
+    private void NetworkAnalyzer()
+    {
+        var card = Card();
+        Heading(card, "NetworkOverview");
+        Paragraph(card, L("NetworkOverviewNote"));
+
+        var endpointMetrics = new Grid();
+        endpointMetrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        endpointMetrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var endpoint = Metric(endpointMetrics, 0, "\uE774", "WireGuardEndpoint",
+            vm.SelectedEndpointHost ?? L("UnknownMetric"));
+        endpoint.FlowDirection = FlowDirection.LeftToRight;
+        endpoint.ToolTip = vm.SelectedEndpointHost;
+        Metric(endpointMetrics, 1, "\uE9CA", "TunnelMtu",
+            vm.TunnelMtu is int mtu ? mtu.ToString(CultureInfo.CurrentCulture) : L("UnknownMetric"));
+        card.Children.Add(endpointMetrics);
+        var endpointAddresses = Text(L("UnknownMetric"), 13, muted);
+        endpointAddresses.FlowDirection = FlowDirection.LeftToRight;
+        endpointAddresses.Margin = new Thickness(0, 0, 0, 12);
+        Heading(card, "EndpointAddresses");
+        card.Children.Add(endpointAddresses);
+        card.Children.Add(Row(MakeButton("ResolveEndpoint", async () =>
+        {
+            if (vm.SelectedEndpointHost is not { Length: > 0 } host)
+            {
+                endpointAddresses.Text = L("UnknownMetric");
+                return;
+            }
+            endpointAddresses.Text = L("ProbeRunning");
+            try
+            {
+                var addresses = await Dns.GetHostAddressesAsync(host);
+                endpointAddresses.Text = addresses.Length > 0 ? string.Join(" · ", addresses.Select(address => address.ToString())) : L("UnknownMetric");
+            }
+            catch (SocketException) { endpointAddresses.Text = L("EndpointResolveFailed"); }
+        })));
+
+        Heading(card, "TunnelDns");
+        var dns = vm.SelectedTunnelDns;
+        var dnsText = Text(dns.Count == 0 ? L("UnknownMetric") : string.Join(" · ", dns.Select(address => address.ToString())),
+            14, dns.Count == 0 ? muted : ink);
+        dnsText.FlowDirection = FlowDirection.LeftToRight;
+        dnsText.Margin = new Thickness(0, 0, 0, 12);
+        card.Children.Add(dnsText);
+
+        Heading(card, "TunnelTargetProbe");
+        Paragraph(card, L("TunnelTargetProbeNote"));
+        var target = Input("", 36);
+        target.FlowDirection = FlowDirection.LeftToRight;
+        AutomationProperties.SetName(target, L("TargetIP"));
+        card.Children.Add(target);
+        var result = Text(L("UnknownMetric"), 13, muted);
+        result.Margin = new Thickness(0, 6, 0, 4);
+        card.Children.Add(result);
+        card.Children.Add(Row(MakeButton("MeasureTarget", async () =>
+        {
+            if (!IPAddress.TryParse(target.Text.Trim(), out var address))
+            {
+                result.Text = L("BadTargetIP");
+                result.Foreground = theme.Alert;
+                return;
+            }
+            result.Text = L("ProbeRunning");
+            result.Foreground = muted;
+            try
+            {
+                var reading = await vm.ProbeTarget(address);
+                result.Text = string.Format(CultureInfo.CurrentCulture, L("ProbeSummary"),
+                    reading.Successes, reading.Attempts,
+                    reading.AverageMilliseconds is double average ? Unit(average, "ms") : L("UnknownMetric"),
+                    reading.JitterMilliseconds is double jitter ? Unit(jitter, "ms") : L("UnknownMetric"),
+                    reading.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
+            }
+            catch (WireSockException e)
+            {
+                result.Text = L(e.Message);
+                result.Foreground = theme.Warning;
+            }
+        }, true)));
+    }
+
     private void Activity()
     {
         var card = Card();
@@ -419,10 +818,17 @@ internal sealed partial class MainWindow : Window
         var log = Input("", 290);
         log.IsReadOnly = true;
         AutomationProperties.SetName(log, L("Logs"));
+        var empty = Text(L("NoActivity"), 13, muted);
+        empty.Margin = new Thickness(0, 7, 0, 7);
         string Filter() => logLevel switch { 1 => " [INF] ", 2 => " [WRN] ", _ => "" };
         Task Reload()
         {
-            try { log.Text = vm.ReadLogs(Filter()); log.ScrollToEnd(); }
+            try
+            {
+                log.Text = vm.ReadLogs(Filter());
+                empty.Visibility = log.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                log.ScrollToEnd();
+            }
             catch (IOException) { Tell("FileFailed"); }
             catch (UnauthorizedAccessException) { Tell("FileFailed"); }
             return Task.CompletedTask;
@@ -430,6 +836,7 @@ internal sealed partial class MainWindow : Window
 
         card.Children.Add(Choices([L("All"), L("Info"), L("Warning")], logLevel,
             pick => { logLevel = pick; return Reload(); }));
+        card.Children.Add(empty);
         card.Children.Add(log);
         card.Children.Add(Row(MakeButton("Refresh", Reload), MakeButton("Copy", () =>
         {
@@ -457,6 +864,8 @@ internal sealed partial class MainWindow : Window
         Heading(launch, "LaunchOptions");
         Toggle(launch, "Startup", vm.Settings.StartWithWindows, vm.SetStartup);
         Toggle(launch, "AutoConnect", vm.Settings.AutoConnect, value => vm.Update(s => s.AutoConnect = value));
+        Toggle(launch, "AutoReconnect", vm.Settings.AutoReconnect, value => vm.Update(s => s.AutoReconnect = value));
+        Paragraph(launch, L("ConnectShortcut"));
 
         var network = Card();
         Heading(network, "TunnelOptions");
@@ -525,6 +934,15 @@ internal sealed partial class MainWindow : Window
         trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
         menu.Items.Add(trayConnect);
         menu.Items.Add(trayDisconnect);
+        var switchProfile = new Forms.ToolStripMenuItem(L("SwitchProfile"));
+        foreach (var profile in vm.Settings.Profiles.Where(item => item.Engine == ProfileEngine.WireGuard))
+        {
+            var item = new Forms.ToolStripMenuItem(profile.Name) { Checked = profile.Id == vm.Selected?.Id };
+            item.Click += async (_, _) => await Act(() => vm.Select(profile));
+            switchProfile.DropDownItems.Add(item);
+        }
+        switchProfile.Enabled = switchProfile.DropDownItems.Count > 0;
+        menu.Items.Add(switchProfile);
         trayRestore = new Forms.ToolStripMenuItem(L("Restore"), null, async (_, _) => await Act(vm.Restore));
         menu.Items.Add(trayRestore);
         menu.Items.Add(L("Exit"), null, (_, _) => Close());
@@ -549,7 +967,7 @@ internal sealed partial class MainWindow : Window
         if (diagram is not null) diagram.Connected = connected;
         if (external is not null)
         {
-            external.Text = vm.Status.ExternalIp?.ToString() ?? "—";
+            external.Text = vm.Status.ExternalIp?.ToString() ?? L("UnknownMetric");
             external.ToolTip = vm.Status.ExternalIp?.ToString();
         }
         bool canConnect = !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
@@ -575,6 +993,7 @@ internal sealed partial class MainWindow : Window
         notification.Foreground = vm.IsError ? theme.Alert : muted;
         noticeBar.Visibility = notification.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         body.IsEnabled = !vm.Busy;
+        RefreshSessionHistory();
         UpdateTelemetry();
     }
 
@@ -587,15 +1006,15 @@ internal sealed partial class MainWindow : Window
         var rate = counters ? vm.CurrentRate : null;
         var latency = online ? vm.Latency : null;
         ShowValue(latencyValue!, latency is { } reply ? Unit(reply.Milliseconds, "ms") :
-            online && vm.LatencyProbed ? L("RttNoReply") : "—");
+            online && vm.LatencyProbed ? L("RttNoReply") : L("UnknownMetric"));
         if (latency is { } reading)
             latencyValue!.ToolTip = string.Format(CultureInfo.CurrentCulture, L("RttDestination"),
                 latencyValue.Text, reading.Destination);
-        ShowValue(downloadValue!, rate is { } measured ? Speed(measured.DownloadBits) : "—");
-        ShowValue(uploadValue!, rate is { } measuredUpload ? Speed(measuredUpload.UploadBits) : "—");
+        ShowValue(downloadValue!, rate is { } measured ? Speed(measured.DownloadBits) : L("UnknownMetric"));
+        ShowValue(uploadValue!, rate is { } measuredUpload ? Speed(measuredUpload.UploadBits) : L("UnknownMetric"));
         var session = vm.SessionTraffic;
         bool showSession = vm.HasCounterBaseline;
-        ShowValue(trafficValue!, showSession ? Bytes(session.Received + session.Sent) : "—");
+        ShowValue(trafficValue!, showSession ? Bytes(session.Received + session.Sent) : L("UnknownMetric"));
         if (showSession)
             trafficValue!.ToolTip = string.Format(CultureInfo.CurrentCulture, L("TrafficBreakdown"),
                 Bytes(session.Received), Bytes(session.Sent));
@@ -616,11 +1035,11 @@ internal sealed partial class MainWindow : Window
         if (hasTrend) trend!.Refresh(vm.RateHistory);
     }
 
-    private static void ShowValue(TextBlock field, string value)
+    private void ShowValue(TextBlock field, string value)
     {
         if (field.Text == value) return;
         field.Text = value;
-        field.ToolTip = value == "—" ? null : value;
+        field.ToolTip = value == L("UnknownMetric") ? null : value;
     }
 
     private static string Unit(double value, string unit) =>
@@ -802,7 +1221,7 @@ internal sealed partial class MainWindow : Window
     }
 
     private Border Tile(UIElement content, Brush background, Thickness padding) =>
-        new() { Background = background, CornerRadius = new CornerRadius(17), BorderBrush = theme.Line,
+        new() { Background = background, CornerRadius = new CornerRadius(DeskTokens.CardRadius), BorderBrush = theme.Line,
             BorderThickness = new Thickness(1), Padding = padding, Child = content };
 
     private Border IconTile(string glyph) => new()

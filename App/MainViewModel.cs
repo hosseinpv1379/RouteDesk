@@ -25,6 +25,12 @@ internal sealed partial class MainViewModel
     private Cli? cli;
     private readonly TunnelConnectionStateMachine connectionState = new();
     private bool polling;
+    private bool reconnectingAutomatically;
+    private bool gameMonitorBusy;
+    private InstalledGame[] installedGames = [];
+    private Guid? gameManagedProfileId;
+    private bool gameConnectSuppressed;
+    private TunnelSessionRecord? activeSession;
     private long operationVersion;
 
     public MainViewModel(string dataDirectory)
@@ -62,6 +68,7 @@ internal sealed partial class MainViewModel
     public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
         RuntimeInformation.OSArchitecture == Architecture.X64 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
     public bool Busy { get; private set; }
+    public bool HasManagedConnection => activeSession is not null;
     public string? Notice { get; private set; }
     public bool IsError { get; private set; }
     public bool Persian => Settings.Language == "fa";
@@ -69,6 +76,8 @@ internal sealed partial class MainViewModel
 
     public async Task Initialize(Func<IReadOnlyList<InstallPackageInfo>, bool> approve)
     {
+        try { CacheInstalledGames(await Task.Run(InstalledGames.Discover)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         await Execute("CheckEngine", async () =>
         {
             await Detect();
@@ -114,9 +123,12 @@ internal sealed partial class MainViewModel
             var status = await cli.Status();
             if (!Busy && version == operationVersion && status != Status)
             {
+                bool lostConnection = (Status.State is TunnelState.Connected or TunnelState.Reconnecting) &&
+                    (status.State is TunnelState.Disconnected or TunnelState.NotConnected);
                 SetStatus(status);
                 Changed?.Invoke();
                 await RecoverTelemetry();
+                if (lostConnection && Settings.AutoReconnect) _ = AutoReconnectWithBackoff();
             }
         }
         catch (Exception)
@@ -128,6 +140,23 @@ internal sealed partial class MainViewModel
             }
         }
         finally { polling = false; }
+    }
+
+    private async Task AutoReconnectWithBackoff()
+    {
+        if (reconnectingAutomatically) return;
+        reconnectingAutomatically = true;
+        try
+        {
+            foreach (int delaySeconds in new[] { 1, 2, 4, 8, 16, 30 })
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+                if (!Settings.AutoReconnect || !Status.Offline || Selected?.Engine != ProfileEngine.WireGuard) return;
+                await Execute("AutoReconnect", ConnectCore);
+                if (Status.State == TunnelState.Connected) return;
+            }
+        }
+        finally { reconnectingAutomatically = false; }
     }
 
     public Task Recheck() => Execute("CheckEngine", Detect);
@@ -163,6 +192,7 @@ internal sealed partial class MainViewModel
     public Task Disconnect() => Execute("Disconnect", async () =>
     {
         var client = RequireCli();
+        if (gameManagedProfileId is not null) gameConnectSuppressed = true;
         await connectionState.Disconnect(client);
         SetStatus(await client.Status());
         if (Status.Offline && Settings.PendingUpdateProfileId is not null)
@@ -185,6 +215,7 @@ internal sealed partial class MainViewModel
         var config = parsed.Render(profile.Mode, profile.Paths);
         SetStatus(await client.Status());
         if (!Status.Offline) throw new WireSockException("CheckOrDisconnect");
+        var (endpointAddress, beforeProbe) = await ProbeEndpoint(parsed.EndpointHost, attempts: 3, timeoutMilliseconds: 500);
 
         if (Settings.ManagedProfiles.Contains(profile.Id))
             await client.Delete(profile.WireSockName);
@@ -202,7 +233,19 @@ internal sealed partial class MainViewModel
         try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter); }
         finally { SetStatus(await client.Status()); }
         if (Status.State == TunnelState.Connected)
+        {
             activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter, networkLock);
+            var afterProbe = endpointAddress is null ? null : await TunnelTelemetry.MeasureEndpoint(endpointAddress,
+                attempts: 3, timeoutMilliseconds: 500);
+            activeSession = new TunnelSessionRecord
+            {
+                ProfileName = profile.Name,
+                EndpointHost = parsed.EndpointHost ?? "",
+                StartedUtc = DateTimeOffset.UtcNow,
+                Before = beforeProbe,
+                After = afterProbe
+            };
+        }
         Notice = "Connected";
     }
 
@@ -317,6 +360,158 @@ internal sealed partial class MainViewModel
     public Task SetMode(SplitMode mode) => Execute("SplitMode", () => { RequireProfile().Mode = mode; Save(); });
     public Task Update(Action<Settings> update) => Execute("UpdateSettings", () => { update(Settings); Save(); });
 
+    public Task SetGameFavorite(string key, string name, bool favorite) => Execute("GameFavorite", () =>
+    {
+        var preference = GamePreferenceFor(key, name);
+        preference.Favorite = favorite;
+        Save();
+    });
+
+    public Task SetGameAutoLifecycle(InstalledGame game, bool enabled) => Execute("GameAutoLifecycle", () =>
+    {
+        var preference = GamePreferenceFor(game.Key, game.Name, game.InstallDirectory, game.Executables);
+        preference.AutoConnect = enabled;
+        Save();
+    });
+
+    public void CacheInstalledGames(InstalledGame[] games)
+    {
+        installedGames = games;
+        bool changed = false;
+        foreach (var game in games)
+        {
+            var preference = Settings.GamePreferences.FirstOrDefault(item => item.Key == game.Key);
+            if (preference is null) continue;
+            if (preference.InstallDirectory != game.InstallDirectory ||
+                !preference.Executables.SequenceEqual(game.Executables, StringComparer.OrdinalIgnoreCase))
+            {
+                preference.InstallDirectory = game.InstallDirectory;
+                preference.Executables = game.Executables.ToList();
+                changed = true;
+            }
+        }
+        if (changed) Save();
+    }
+
+    public async Task MonitorGameProcesses()
+    {
+        if (Busy || gameMonitorBusy || !Ready || installedGames.Length == 0) return;
+        gameMonitorBusy = true;
+        try
+        {
+            bool running = installedGames.Any(game => Settings.GamePreferences.Any(preference =>
+                preference.Key == game.Key && preference.AutoConnect && preference.ProfileId is not null) &&
+                IsGameRunning(game.Executables));
+            if (gameConnectSuppressed)
+            {
+                if (!running) gameConnectSuppressed = false;
+                return;
+            }
+            if (gameManagedProfileId is not null)
+            {
+                if (!running && Status.State == TunnelState.Connected)
+                    await Execute("GameAutoDisconnect", async () =>
+                    {
+                        await connectionState.Disconnect(RequireCli());
+                        SetStatus(await RequireCli().Status());
+                        gameManagedProfileId = null;
+                        Notice = "GameAutoDisconnected";
+                    });
+                else if (Status.Offline) gameManagedProfileId = null;
+                return;
+            }
+            if (!running || !Status.Offline) return;
+            var game = installedGames.FirstOrDefault(item => Settings.GamePreferences.Any(preference =>
+                preference.Key == item.Key && preference.AutoConnect && preference.ProfileId is not null) &&
+                IsGameRunning(item.Executables));
+            if (game is null) return;
+            var gamePreference = Settings.GamePreferences.First(item => item.Key == game.Key && item.AutoConnect);
+            var profile = Settings.Profiles.FirstOrDefault(item => item.Id == gamePreference.ProfileId && item.Engine == ProfileEngine.WireGuard);
+            if (profile is null) return;
+            await Execute("GameAutoConnect", async () =>
+            {
+                SelectCore(profile);
+                await ConnectCore(profile);
+                if (Status.State == TunnelState.Connected) gameManagedProfileId = profile.Id;
+            });
+        }
+        finally { gameMonitorBusy = false; }
+    }
+
+    private static bool IsGameRunning(IEnumerable<string> executables)
+    {
+        foreach (string executable in executables)
+        {
+            string processName = Path.GetFileNameWithoutExtension(executable);
+            try
+            {
+                foreach (var process in Process.GetProcessesByName(processName))
+                {
+                    using (process)
+                    {
+                        try { if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase)) return true; }
+                        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+                    }
+                }
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        return false;
+    }
+
+    public Task CreateGameProfile(InstalledGame game, Guid templateId) => Execute("CreateGameProfile", () =>
+    {
+        var preference = GamePreferenceFor(game.Key, game.Name, game.InstallDirectory, game.Executables);
+        var existing = Settings.Profiles.FirstOrDefault(profile => profile.Id == preference.ProfileId &&
+            profile.Engine == ProfileEngine.WireGuard);
+        if (existing is not null)
+        {
+            SelectCore(existing);
+            Notice = "GameProfileOpened";
+            return;
+        }
+
+        if (game.Executables.Length == 0 || !Directory.Exists(game.InstallDirectory))
+            throw new ConfigException("GameInstallMissing");
+        var template = Settings.Profiles.FirstOrDefault(profile => profile.Id == templateId &&
+            profile.Engine == ProfileEngine.WireGuard) ?? throw new ConfigException("SelectProfileFirst");
+        string suffix = game.Name.Trim();
+        if (suffix.Length > 52) suffix = suffix[..52];
+        string prefix = template.Name.Trim();
+        int prefixLimit = Math.Max(1, 69 - suffix.Length);
+        if (prefix.Length > prefixLimit) prefix = prefix[..prefixLimit];
+        var profile = new Profile
+        {
+            Name = $"{prefix} - {suffix}",
+            Engine = ProfileEngine.WireGuard,
+            ProtectedConfig = template.ProtectedConfig,
+            Mode = SplitMode.Include,
+            Paths = [game.InstallDirectory]
+        };
+        Settings.Profiles.Add(profile);
+        preference.ProfileId = profile.Id;
+        SelectCore(profile);
+        Notice = "GameProfileCreated";
+    });
+
+    private GamePreference GamePreferenceFor(string key, string name, string? installDirectory = null,
+        IEnumerable<string>? executables = null)
+    {
+        var preference = Settings.GamePreferences.FirstOrDefault(item => item.Key == key);
+        if (preference is not null)
+        {
+            preference.Name = name;
+            if (installDirectory is not null) preference.InstallDirectory = installDirectory;
+            if (executables is not null) preference.Executables = executables.ToList();
+            return preference;
+        }
+
+        preference = new GamePreference { Key = key, Name = name, InstallDirectory = installDirectory ?? "",
+            Executables = executables?.ToList() ?? [] };
+        Settings.GamePreferences.Add(preference);
+        return preference;
+    }
+
     public Task SetStartup(bool enabled) => Update(settings =>
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -381,7 +576,7 @@ internal sealed partial class MainViewModel
         try
         {
             await action();
-            Log.Information("Operation {Operation} finished", operation);
+            Log.Information("{Activity}", SafeActivityLog.Format(operation, succeeded: true));
         }
         catch (Exception e)
         {
@@ -395,7 +590,7 @@ internal sealed partial class MainViewModel
                 _ => "Unexpected"
             };
             // Only fixed operation and error codes are logged. Native output, exceptions and configs are excluded.
-            Log.Warning("Operation {Operation} returned {Code}", operation, Notice);
+            Log.Warning("{Activity}", SafeActivityLog.Format(operation, succeeded: false));
         }
         finally
         {

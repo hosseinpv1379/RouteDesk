@@ -34,7 +34,7 @@ using (var forged = JsonDocument.Parse(releaseJson.Replace("https://github.com/"
 Check(GitHubRelease.ReadChecksum($"{new string('b', 64)}  README.md\n{releaseHash}  RouteDesk-Setup.exe", GitHubRelease.SetupAsset) == releaseHash,
     "Find the checksum for the selected asset in the published manifest");
 
-string key = Convert.ToBase64String(Enumerable.Range(1, 32).Select(value => (byte)value).ToArray());
+string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 string config = $"""
     [Interface]
     PrivateKey = {key}
@@ -187,15 +187,27 @@ try
     var profile = new Profile { Name = "آزمون", Paths = [.. paths], Mode = SplitMode.Exclude, ProtectedConfig = "ciphertext-fixture",
         MeasuredTraffic = new TrafficAmount(1234, 5678) };
     var xrayProfile = new Profile { Name = "VLESS fixture", Engine = ProfileEngine.Xray, ProtectedConfig = "dpapi-ciphertext-fixture" };
-    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, xrayProfile], KillSwitch = true, AutoConnect = true };
+    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, xrayProfile], KillSwitch = true,
+        AutoConnect = true, AutoReconnect = true,
+        GamePreferences = [new GamePreference { Key = "Steam:C:\\Games\\Sample", Name = "Sample", Favorite = true,
+            ProfileId = profile.Id, AutoConnect = true, InstallDirectory = @"C:\Games\Sample", Executables = [@"C:\Games\Sample\game.exe"] }],
+        Sessions = [new TunnelSessionRecord { ProfileName = "Sample profile", EndpointHost = "vpn.example.test",
+            StartedUtc = DateTimeOffset.UnixEpoch, EndedUtc = DateTimeOffset.UnixEpoch.AddMinutes(2),
+            Before = TunnelProbeSummary.From(3, [20, 24, 21]), After = TunnelProbeSummary.From(3, [30, 34, 31]),
+            Traffic = new TrafficAmount(900, 600) }] };
     settings.ManagedProfiles.Add(profile.Id);
     store.Save(settings);
     var reloaded = store.Load();
     Check(reloaded.SelectedId == profile.Id && reloaded.Profiles[0].Name == profile.Name &&
         reloaded.Profiles[0].Paths.SequenceEqual(paths) && reloaded.Profiles[0].Mode == SplitMode.Exclude &&
-        reloaded.KillSwitch && reloaded.AutoConnect && reloaded.ManagedProfiles.Contains(profile.Id), "Reload profile, split rules and settings");
+        reloaded.KillSwitch && reloaded.AutoConnect && reloaded.AutoReconnect && reloaded.ManagedProfiles.Contains(profile.Id) &&
+        reloaded.GamePreferences.Single().AutoConnect && reloaded.GamePreferences.Single().Executables.Single().EndsWith("game.exe"),
+        "Reload profile, split rules, game preferences and reconnect settings");
     Check(!File.ReadAllText(settingsPath).Contains(key), "Settings schema only stores protected config");
     Check(reloaded.Profiles[0].MeasuredTraffic == profile.MeasuredTraffic, "Restore recorded traffic totals");
+    Check(reloaded.Sessions.Single().Before?.AverageMilliseconds == 21.666666666666668 &&
+        reloaded.Sessions.Single().After?.Successes == 3 && reloaded.Sessions.Single().Traffic == new TrafficAmount(900, 600),
+        "Persist measured before/after session history without tunnel config data");
     Check(reloaded.Profiles[1].Id == xrayProfile.Id && reloaded.Profiles[1].Engine == ProfileEngine.Xray &&
         reloaded.Profiles[1].ProtectedConfig == xrayProfile.ProtectedConfig,
         "Persist the Xray engine type and protected profile payload");
@@ -259,6 +271,19 @@ Check(failedConnection.Phase == TunnelConnectionPhase.Error,
     "Do not mark a command acknowledgement as connected without a connected status");
 failedConnection.Observe(new(TunnelState.Disconnected));
 Check(failedConnection.Phase == TunnelConnectionPhase.Disconnected, "Recover the state machine after an error");
+
+var probeSummary = TunnelProbeSummary.From(5, [10, 14, 9]);
+Check(probeSummary.Successes == 3 && probeSummary.AverageMilliseconds == 11 &&
+    probeSummary.JitterMilliseconds == 4.5 && probeSummary.FailurePercent == 40,
+    "Summarize real ping samples without inventing failed readings");
+Check(TunnelProbeSummary.From(5, []).AverageMilliseconds is null &&
+    TunnelProbeSummary.From(5, []).FailurePercent == 100,
+    "Keep endpoint metrics unknown when every probe fails");
+
+string runtimeSecret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+string safeLog = SafeActivityLog.Format(runtimeSecret, succeeded: false);
+Check(!safeLog.Contains(runtimeSecret, StringComparison.Ordinal) && safeLog == "Operation Other failed",
+    "Never write unrecognized secret-shaped values into activity logs");
 
 var meter = new TrafficMeasurement();
 Check(meter.Update(new("tun-a", new(1000, 2000), TimeSpan.Zero)).Rate is null,

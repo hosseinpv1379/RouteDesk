@@ -65,6 +65,52 @@ public static class TunnelTelemetry
         return null;
     }
 
+    public static async Task<TunnelProbeSummary> MeasureTarget(TunnelSample sample, IReadOnlyList<IPAddress> addresses,
+        IPEndPoint destination, int attempts = 5)
+    {
+        if (!OperatingSystem.IsWindows()) return TunnelProbeSummary.From(attempts, []);
+        if (attempts is < 1 or > 10) throw new ArgumentOutOfRangeException(nameof(attempts));
+
+        var readings = new List<double>(attempts);
+        for (int attempt = 0; attempt < attempts; attempt++)
+        {
+            try
+            {
+                using var socket = OpenBoundSocket(sample.Properties, addresses, destination.AddressFamily);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+                long started = Stopwatch.GetTimestamp();
+                await socket.ConnectAsync(destination, timeout.Token).ConfigureAwait(false);
+                readings.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+            catch (Exception e) when (e is SocketException or NetworkInformationException or OperationCanceledException)
+            {
+                // A failed TCP handshake remains a failed sample; it is never turned into a made-up RTT.
+            }
+
+            if (attempt + 1 < attempts) await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+        }
+        return TunnelProbeSummary.From(attempts, readings);
+    }
+
+    public static async Task<TunnelProbeSummary> MeasureEndpoint(IPAddress address, int attempts = 5,
+        int timeoutMilliseconds = 900)
+    {
+        if (attempts is < 1 or > 10) throw new ArgumentOutOfRangeException(nameof(attempts));
+        var readings = new List<double>(attempts);
+        for (int attempt = 0; attempt < attempts; attempt++)
+        {
+            try
+            {
+                using var ping = new Ping();
+                var reply = await ping.SendPingAsync(address, timeoutMilliseconds).ConfigureAwait(false);
+                if (reply.Status == IPStatus.Success) readings.Add(reply.RoundtripTime);
+            }
+            catch (Exception e) when (e is PingException or InvalidOperationException or OperationCanceledException) { }
+            if (attempt + 1 < attempts) await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+        }
+        return TunnelProbeSummary.From(attempts, readings);
+    }
+
     public static Socket OpenBoundSocket(IPInterfaceProperties properties, IReadOnlyList<IPAddress> addresses, AddressFamily family)
     {
         var source = properties.UnicastAddresses.Select(item => item.Address)
