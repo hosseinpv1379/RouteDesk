@@ -1,5 +1,5 @@
 ---
-description: Ask for build and release approval after editing RouteDesk
+description: Get build and release approval and check GitHub Actions with minimal output
 alwaysApply: true
 ---
 
@@ -10,3 +10,9 @@ After completing edits in this repository, ask the user whether to build, publis
 Start a build or release only after the user authorizes it. Approval already given for the current edits is sufficient.
 
 Example: «می‌خوای بیلد بگیرم، ریلیز کنم، یا هر دو؟»
+
+## GitHub Actions output
+
+Check remote builds with occasional `gh run view <run-id> --json status,conclusion,url` calls. Keep the output to the run status and link. Avoid `gh run watch` and live log streaming.
+
+If a run fails, start with a short excerpt from the relevant job or step. Expand the excerpt only when needed to diagnose the failure or when the user asks for more detail.
