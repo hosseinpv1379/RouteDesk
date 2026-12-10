@@ -534,12 +534,18 @@ internal sealed partial class MainWindow : Window
     private void UpdateLive()
     {
         bool connected = vm.Status.State == TunnelState.Connected;
+        bool transitional = vm.ConnectionPhase is TunnelConnectionPhase.Connecting or TunnelConnectionPhase.Reconnecting or TunnelConnectionPhase.Disconnecting;
+        string stateKey = vm.ConnectionPhase switch
+        {
+            TunnelConnectionPhase.Error => "ConnectionError",
+            _ => vm.ConnectionPhase.ToString()
+        };
         if (state is not null)
         {
-            state.Text = L(vm.Status.State.ToString());
-            state.Foreground = connected ? theme.Accent : ink;
+            state.Text = L(stateKey);
+            state.Foreground = connected ? theme.Accent : vm.ConnectionPhase == TunnelConnectionPhase.Error ? theme.Alert : transitional ? theme.Warning : ink;
         }
-        if (statusDot is not null) statusDot.Fill = connected ? theme.Accent : theme.Muted;
+        if (statusDot is not null) statusDot.Fill = connected ? theme.Accent : vm.ConnectionPhase == TunnelConnectionPhase.Error ? theme.Alert : transitional ? theme.Warning : theme.Muted;
         if (diagram is not null) diagram.Connected = connected;
         if (external is not null)
         {
@@ -563,7 +569,7 @@ internal sealed partial class MainWindow : Window
         if (trayConnect is not null) trayConnect.Enabled = canConnect;
         if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
         if (trayRestore is not null) trayRestore.Enabled = vm.Ready;
-        tray.Text = "RouteDesk · " + L(vm.Status.State.ToString());
+        tray.Text = "RouteDesk · " + L(stateKey);
         notification.Text = vm.Busy ? L("Busy") :
             vm.Notice is { } notice ? L(notice) : "";
         notification.Foreground = vm.IsError ? theme.Alert : muted;

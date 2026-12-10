@@ -212,6 +212,8 @@ try
 finally { Directory.Delete(Path.GetDirectoryName(settingsPath)!, true); }
 
 Check(Cli.ParseStatus("Status: Connected\r\nExternal IP: 203.0.113.8").ExternalIp?.ToString() == "203.0.113.8", "Parse connected status and IP");
+Check(Cli.ParseStatus("Status: Reconnecting").State == TunnelState.Reconnecting, "Parse a reconnecting tunnel status");
+Check(Cli.ParseStatus("Status: Error").State == TunnelState.Error, "Parse an explicit tunnel error status");
 Check(Cli.ParseStatus("NotConnected").Offline, "Distinguish NotConnected");
 Check(Cli.ParseStatus("Not connected\r\n").Offline, "Recognize the spaced offline message documented for newer versions");
 Check(Cli.ParseStatus("Status: Disconnected from home").Offline, "Read an offline state with a profile suffix");
@@ -230,6 +232,33 @@ await cli.Delete("RouteDesk_test");
 Check(!await cli.HasProfile("RouteDesk_test"), "Confirm owned profile deletion");
 await cli.ResetNetworkLock();
 Check(fake.Commands.Last().SequenceEqual(["reset-network-lock"]), "Restore internet command");
+
+var connectionAdapter = new FakeTunnelAdapter();
+var stateMachine = new TunnelConnectionStateMachine();
+var phases = new List<TunnelConnectionPhase>();
+stateMachine.Changed += phases.Add;
+await stateMachine.Connect(connectionAdapter, "RouteDesk_test", networkLock: false, virtualAdapter: true);
+Check(stateMachine.Phase == TunnelConnectionPhase.Connected &&
+    phases.SequenceEqual([TunnelConnectionPhase.Connecting, TunnelConnectionPhase.Connected]),
+    "Confirm connected only after the adapter reports a connected status");
+stateMachine.Observe(new(TunnelState.Connecting));
+Check(stateMachine.Phase == TunnelConnectionPhase.Reconnecting, "Move an active connection into reconnecting");
+stateMachine.Observe(new(TunnelState.Error));
+Check(stateMachine.Phase == TunnelConnectionPhase.Error, "Reflect an adapter-reported error state");
+stateMachine.Observe(new(TunnelState.Connected));
+await stateMachine.Disconnect(connectionAdapter);
+Check(stateMachine.Phase == TunnelConnectionPhase.Disconnected &&
+    phases.TakeLast(2).SequenceEqual([TunnelConnectionPhase.Disconnecting, TunnelConnectionPhase.Disconnected]),
+    "Complete disconnect through the adapter");
+
+var incompleteAdapter = new FakeTunnelAdapter(connectResult: TunnelState.Connecting);
+var failedConnection = new TunnelConnectionStateMachine();
+try { await failedConnection.Connect(incompleteAdapter, "RouteDesk_test", false, true); }
+catch (WireSockException e) when (e.Message == "ConnectFailed") { }
+Check(failedConnection.Phase == TunnelConnectionPhase.Error,
+    "Do not mark a command acknowledgement as connected without a connected status");
+failedConnection.Observe(new(TunnelState.Disconnected));
+Check(failedConnection.Phase == TunnelConnectionPhase.Disconnected, "Recover the state machine after an error");
 
 var meter = new TrafficMeasurement();
 Check(meter.Update(new("tun-a", new(1000, 2000), TimeSpan.Zero)).Rate is null,
@@ -373,5 +402,21 @@ sealed class FakeRunner : IProcessRunner
             _ => new(1, "Unsupported command")
         };
         return Task.FromResult(result);
+    }
+}
+
+sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected) : ITunnelAdapter
+{
+    private TunnelStatus status = new(TunnelState.Disconnected);
+    public Task<TunnelStatus> Status() => Task.FromResult(status);
+    public Task Connect(string name, bool networkLock, bool virtualAdapter)
+    {
+        status = new(connectResult);
+        return Task.CompletedTask;
+    }
+    public Task Disconnect()
+    {
+        status = new(TunnelState.Disconnected);
+        return Task.CompletedTask;
     }
 }

@@ -38,6 +38,7 @@ internal sealed partial class MainViewModel
     private void SetStatus(TunnelStatus status)
     {
         Status = status;
+        connectionState.Observe(status);
         if (status.Offline && activeTelemetry is not null)
         {
             activeTelemetry = null;

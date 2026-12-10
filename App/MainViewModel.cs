@@ -23,6 +23,7 @@ internal sealed partial class MainViewModel
     private readonly string dataDirectory;
     private readonly string logDirectory;
     private Cli? cli;
+    private readonly TunnelConnectionStateMachine connectionState = new();
     private bool polling;
     private long operationVersion;
 
@@ -55,6 +56,7 @@ internal sealed partial class MainViewModel
     public string DataDirectory => dataDirectory;
     public Profile? Selected { get; private set; }
     public TunnelStatus Status { get; private set; } = new(TunnelState.Unknown);
+    public TunnelConnectionPhase ConnectionPhase => connectionState.Phase;
     public bool Ready => cli is not null;
     public bool SelectedEngineReady => Selected?.Engine == ProfileEngine.WireGuard && Ready;
     public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
@@ -81,7 +83,7 @@ internal sealed partial class MainViewModel
 
     private async Task Detect(bool waitForService)
     {
-        Status = new(TunnelState.Unknown);
+        SetStatus(new(TunnelState.Unknown));
         for (int attempt = 0; attempt < (waitForService ? 5 : 1); attempt++)
         {
             var installed = dependency.Detect();
@@ -153,7 +155,7 @@ internal sealed partial class MainViewModel
         if (activeTelemetry is not { UsesVirtualAdapter: false } active || Status.State != TunnelState.Connected) return;
         Settings.VirtualAdapter = true;
         Save();
-        await RequireCli().Disconnect();
+        await connectionState.Disconnect(RequireCli());
         SetStatus(new(TunnelState.Disconnected));
         await ConnectCore(active.Profile);
     });
@@ -161,7 +163,7 @@ internal sealed partial class MainViewModel
     public Task Disconnect() => Execute("Disconnect", async () =>
     {
         var client = RequireCli();
-        await client.Disconnect();
+        await connectionState.Disconnect(client);
         SetStatus(await client.Status());
         if (Status.Offline && Settings.PendingUpdateProfileId is not null)
             await ClearInterruptedUpdate(client);
@@ -197,7 +199,7 @@ internal sealed partial class MainViewModel
 
         bool virtualAdapter = Settings.VirtualAdapter;
         bool networkLock = Settings.KillSwitch;
-        try { await client.Connect(profile.WireSockName, networkLock, virtualAdapter); }
+        try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter); }
         finally { SetStatus(await client.Status()); }
         if (Status.State == TunnelState.Connected)
             activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter, networkLock);

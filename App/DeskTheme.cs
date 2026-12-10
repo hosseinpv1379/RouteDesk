@@ -21,6 +21,7 @@ internal sealed class DeskTheme
         Accent = Paint(light ? "#216C41" : "#A7EB89");
         Action = Paint(light ? "#A4EA91" : "#A7EB89");
         Alert = Paint(light ? "#A63123" : "#FFB0A3");
+        Warning = Paint(light ? "#855600" : "#F3CC73");
         OnAction = Paint("#122619");
         Hero = new LinearGradientBrush(((SolidColorBrush)Panel).Color,
             ((SolidColorBrush)Paint(light ? "#DFEFDF" : "#243B2B")).Color, new Point(0, .35), new Point(1, .7));
@@ -46,6 +47,7 @@ internal sealed class DeskTheme
     public Brush Accent { get; }
     public Brush Action { get; }
     public Brush Alert { get; }
+    public Brush Warning { get; }
     public Brush OnAction { get; }
     public Brush Hero { get; }
     public Style Primary { get; }

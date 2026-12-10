@@ -7,7 +7,7 @@ namespace RouteDesk.WireSock;
 
 public sealed class WireSockException(string message) : Exception(message);
 public record CommandResult(int ExitCode, string Output);
-public enum TunnelState { Unknown, NotConnected, Connecting, Connected, Disconnecting, Disconnected }
+public enum TunnelState { Unknown, NotConnected, Connecting, Connected, Reconnecting, Disconnecting, Disconnected, Error }
 public record TunnelStatus(TunnelState State, IPAddress? ExternalIp = null)
 {
     public bool Offline => State is TunnelState.NotConnected or TunnelState.Disconnected;
@@ -51,12 +51,14 @@ public sealed class ProcessRunner : IProcessRunner
     }
 }
 
-public sealed partial class Cli(string executable, IProcessRunner runner)
+public sealed partial class Cli(string executable, IProcessRunner runner) : ITunnelAdapter
 {
     private Task<CommandResult> Run(params string[] args) =>
         runner.Run(executable, args, TimeSpan.FromSeconds(15));
 
-    public async Task<TunnelStatus> Status(TimeSpan? timeout = null) =>
+    public Task<TunnelStatus> Status() => Status(null);
+
+    public async Task<TunnelStatus> Status(TimeSpan? timeout) =>
         ParseStatus((await runner.Run(executable, ["status"], timeout ?? TimeSpan.FromSeconds(15))).Output);
 
     public static TunnelStatus ParseStatus(string output)
@@ -100,7 +102,8 @@ public sealed partial class Cli(string executable, IProcessRunner runner)
         if (virtualAdapter) args.Add("-lac");
         try { await runner.Run(executable, args, TimeSpan.FromSeconds(35)); }
         catch (WireSockException e) when (e.Message == "CliTimeout") { }
-        await WaitFor(status => status.State == TunnelState.Connected, "ConnectFailed");
+        await WaitFor(status => status.State is TunnelState.Connected or TunnelState.Error, "ConnectFailed");
+        if ((await Status()).State != TunnelState.Connected) throw new WireSockException("ConnectFailed");
     }
 
     public async Task Disconnect()
@@ -127,7 +130,7 @@ public sealed partial class Cli(string executable, IProcessRunner runner)
         throw new WireSockException(error);
     }
 
-    [GeneratedRegex(@"^[ \t]*(?:(?:Current (?:connection )?status|(?:Connection |Tunnel )?(?:Status|State))[ \t]*[:=][ \t]*)?(Not[ \t]*Connected|Connecting|Connected|Disconnecting|Disconnected)\b(?:[ \t]*\r?$|[ \t]*[,;(.]|[ \t]+(?:to|from)\b)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[ \t]*(?:(?:Current (?:connection )?status|(?:Connection |Tunnel )?(?:Status|State))[ \t]*[:=][ \t]*)?(Not[ \t]*Connected|Connecting|Reconnecting|Connected|Disconnecting|Disconnected|Error)\b(?:[ \t]*\r?$|[ \t]*[,;(.]|[ \t]+(?:to|from)\b)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex StateExpression();
 
     [GeneratedRegex(@"(?:External (?:IP(?: address)?|address)|Public IP(?: address)?)\s*[:=]\s*([0-9a-f:.\[\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

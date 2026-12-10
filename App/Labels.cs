@@ -142,6 +142,8 @@ internal static class Labels
         ["Connected"] = ("Connected", "متصل"),
         ["Disconnecting"] = ("Disconnecting", "در حال قطع اتصال"),
         ["Disconnected"] = ("Disconnected", "قطع"),
+        ["Reconnecting"] = ("Reconnecting", "در حال اتصال دوباره"),
+        ["ConnectionError"] = ("Connection error", "خطای اتصال"),
         ["InstallDeclined"] = ("Installation cancelled.", "نصب لغو شد."),
         ["RebootRequired"] = ("Setup reported that Windows needs a restart. Restart and check again.", "نصب‌کننده اعلام کرد ویندوز باید راه‌اندازی مجدد شود. پس از آن دوباره بررسی کنید."),
         ["Installed"] = ("Connection setup is complete.", "راه‌اندازی اتصال کامل شد."),
