@@ -5,6 +5,9 @@
 #ifndef AppVersion
   #define AppVersion GetVersionNumbersString(PayloadDir + "\RouteDesk-Installed-x64.exe")
 #endif
+#ifndef TargetArchitecture
+  #define TargetArchitecture ""
+#endif
 [Setup]
 AppId={{FF063920-2688-4B71-9573-19F4F4ECD243}
 AppName={#AppName}
