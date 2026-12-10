@@ -60,7 +60,7 @@ jobs:
 
       - name: Build Windows installer and self-contained executables
         env:
-          BUILD_OFFLINE_INSTALLER: ${{ inputs.offline_installer }}
+          BUILD_OFFLINE_INSTALLER: ${{ github.ref_type == 'tag' || inputs.offline_installer == true }}
         run: ./Build-Product.ps1 -Installer -OfflineInstaller:($env:BUILD_OFFLINE_INSTALLER -eq 'true')
 
       - name: Verify install to a custom directory and uninstall
@@ -105,7 +105,7 @@ jobs:
           compression-level: 0
 
       - name: Test offline installation and reuse without .NET Desktop Runtime or network
-        if: inputs.offline_installer == true
+        if: github.ref_type == 'tag' || inputs.offline_installer == true
         timeout-minutes: 10
         run: ./installer/Test-OfflineSetup.ps1 -RequireCleanRuntime
 
@@ -170,15 +170,54 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         working-directory: release-files
         run: |
-          files=(RouteDesk-Setup.exe RouteDesk-win-x64.exe RouteDesk-win-arm64.exe RouteDesk-win-x86.exe SHA256SUMS.txt LICENSE.txt ThirdPartyNotices.zip)
-          sha256sum --check SHA256SUMS.txt
-          if assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null); then
-            for file in "${files[@]}"; do
-              grep -Fxq -- "$file" <<<"$assets" || { echo "Existing release is missing $file"; exit 1; }
-            done
-            exit 0
+          files=(
+            RouteDesk-Setup.exe
+            RouteDesk-Offline-Setup-x64.exe RouteDesk-Offline-Setup-arm64.exe RouteDesk-Offline-Setup-x86.exe
+            RouteDesk-win-x64.exe RouteDesk-win-arm64.exe RouteDesk-win-x86.exe
+            SHA256SUMS.txt LICENSE.txt ThirdPartyNotices.zip
+          )
+          sha256sum --strict --check SHA256SUMS.txt
+          if ! release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null); then
+            cat > release-notes.md <<'EOF'
+          ## نصب RouteDesk روی ویندوز
+
+          - **نصب عادی** — `RouteDesk-Setup.exe` معماری ویندوز را انتخاب می‌کند و ‎.NET Desktop Runtime را در صورت نیاز از مایکروسافت دانلود می‌کند.
+          - **نصب آفلاین** — فایل `RouteDesk-Offline-Setup-x64.exe`، `RouteDesk-Offline-Setup-arm64.exe` یا `RouteDesk-Offline-Setup-x86.exe` را بر اساس معماری ویندوز انتخاب کنید. هر بسته پیش‌نیازهای همان معماری را همراه دارد.
+          - **نسخهٔ قابل‌حمل** — فایل‌های `RouteDesk-win-*.exe` همراه Runtime خود اجرا می‌شوند.
+
+          چک‌سام فایل‌های اجرایی در `SHA256SUMS.txt` آمده است. نصب آفلاین روی ویندوز x64 بدون Desktop Runtime و با شبکهٔ قطع‌شده آزمایش شده است.
+          EOF
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "RouteDesk $RELEASE_TAG" --notes-file release-notes.md
+            release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
           fi
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "RouteDesk $RELEASE_TAG" \
-            --notes 'این نسخه شامل لوگوی تازهٔ RouteDesk و راهنمای فارسی نصب و اتصال است. برای نصب روی ویندوز، RouteDesk-Setup.exe را اجرا کنید. نصب‌کننده معماری ویندوز را انتخاب می‌کند و فایل‌های قابل‌حمل x64، ARM64 و x86 نیز همراه نسخه هستند.' \
-            "${files[@]}"
+
+          check_assets() {
+            local file digest asset
+            missing=()
+            for file in "${files[@]}"; do
+              digest=$(sha256sum -- "$file" | cut -d ' ' -f 1)
+              asset=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | [.state, .digest] | join(" ")' <<<"$release")
+              if [[ -z "$asset" ]]; then
+                missing+=("$file")
+              elif [[ "$asset" != "uploaded sha256:$digest" ]]; then
+                echo "Release asset is incomplete or has an unexpected digest: $file"
+                exit 1
+              fi
+            done
+          }
+
+          check_assets
+          draft=$(jq -r .isDraft <<<"$release")
+          if [[ "$draft" == true ]] && (( ${#missing[@]} )); then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+            release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
+            check_assets
+          fi
+          if (( ${#missing[@]} )); then
+            printf 'Release is missing %s\n' "${missing[@]}"
+            exit 1
+          fi
+          if [[ "$draft" == true ]]; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
