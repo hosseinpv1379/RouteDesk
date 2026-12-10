@@ -5,6 +5,7 @@
 
 # Local build outputs and manually downloaded installers
 /product/
+/tmp/
 *.exe
 *.msi
 

@@ -53,6 +53,7 @@ internal sealed partial class MainWindow : Window
     private Button? connectionAction;
     private Forms.ToolStripMenuItem? trayConnect;
     private Forms.ToolStripMenuItem? trayDisconnect;
+    private Forms.ToolStripMenuItem? trayRestore;
     private int logLevel;
 
     public MainWindow(MainViewModel model, bool startInTray)
@@ -205,7 +206,7 @@ internal sealed partial class MainWindow : Window
 
     private void Home()
     {
-        if (!vm.Ready)
+        if (!vm.Ready && vm.Selected?.Engine != ProfileEngine.Xray)
         {
             var card = Card();
             card.Children.Add(IconTile("\uE896"));
@@ -245,10 +246,13 @@ internal sealed partial class MainWindow : Window
         connectionAction.MinWidth = 142;
         controls.Children.Add(Row(connectionAction, MakeButton("Check", () => Act(vm.Recheck))));
         var restore = MakeButton("Restore", () => Act(vm.Restore));
+        restore.IsEnabled = vm.Ready;
         restore.Style = theme.Navigation;
         restore.HorizontalAlignment = HorizontalAlignment.Left;
         restore.Margin = new Thickness(-7, 0, 0, 0);
         controls.Children.Add(restore);
+        if (vm.Selected?.Engine == ProfileEngine.Xray)
+            Paragraph(controls, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
 
         diagram = new TunnelDiagram(theme) { MinHeight = 140, IsHitTestVisible = false,
             FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(9, 0, 0, 0) };
@@ -266,7 +270,7 @@ internal sealed partial class MainWindow : Window
         external.FlowDirection = FlowDirection.LeftToRight;
         Metric(metrics, 2, "\uE968", "Count", (vm.Selected?.Paths.Count ?? 0).ToString());
         body.Children.Add(metrics);
-        AddTelemetry();
+        if (vm.Selected?.Engine != ProfileEngine.Xray || vm.TracksConnection) AddTelemetry();
     }
 
     private void AddTelemetry()
@@ -327,7 +331,9 @@ internal sealed partial class MainWindow : Window
     private void Profiles()
     {
         var card = Card();
-        card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
+        card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText),
+            VlessImportButton()));
+        if (!vm.XrayArchitectureSupported) Paragraph(card, L("UnsupportedXrayArchitecture"));
         if (vm.Settings.Profiles.Count == 0)
         {
             card.Children.Add(EmptyState("\uE8A5", "NoProfile", "ImportHint"));
@@ -342,7 +348,11 @@ internal sealed partial class MainWindow : Window
                 await Act(() => vm.Select(profile), rebuild: false);
         };
         card.Children.Add(list);
-        card.Children.Add(Row(MakeButton("Rename", Rename), MakeButton("Export", Export),
+        if (vm.Selected is { } selected)
+            Paragraph(card, L(selected.Engine == ProfileEngine.WireGuard ? "EngineWireGuard" : "EngineXray"));
+        var export = MakeButton("Export", Export);
+        export.IsEnabled = vm.Selected?.Engine == ProfileEngine.WireGuard;
+        card.Children.Add(Row(MakeButton("Rename", Rename), export,
             MakeButton("Delete", async () =>
             {
                 if (vm.Selected is not null && Confirm("DeleteConfirm")) await Act(vm.Delete);
@@ -355,8 +365,20 @@ internal sealed partial class MainWindow : Window
         if (vm.Selected is not { } profile)
         {
             card.Children.Add(EmptyState("\uE968", "NoProfile", "GetStarted"));
-            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
+            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText),
+                VlessImportButton()));
+            if (!vm.XrayArchitectureSupported) Paragraph(card, L("UnsupportedXrayArchitecture"));
             return;
+        }
+        Paragraph(card, L(profile.Engine == ProfileEngine.WireGuard ? "EngineWireGuard" : "EngineXray"));
+        if (profile.Engine == ProfileEngine.Xray)
+        {
+            if (!vm.XrayArchitectureSupported)
+            {
+                Paragraph(card, L("UnsupportedXrayArchitecture"));
+                return;
+            }
+            Paragraph(card, L("XrayTunnelBlocked"));
         }
         Heading(card, "RoutingMode");
         card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)profile.Mode,
@@ -438,10 +460,16 @@ internal sealed partial class MainWindow : Window
 
         var network = Card();
         Heading(network, "TunnelOptions");
-        Toggle(network, "KillSwitch", vm.Settings.KillSwitch, value => vm.Update(s => s.KillSwitch = value));
-        Toggle(network, "Adapter", vm.Settings.VirtualAdapter, value => vm.Update(s => s.VirtualAdapter = value));
-        network.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)),
-            MakeButton("Restore", () => Act(vm.Restore))));
+        if (vm.Selected?.Engine != ProfileEngine.Xray || vm.Status.State == TunnelState.Connected)
+        {
+            Toggle(network, "KillSwitch", vm.Settings.KillSwitch, value => vm.Update(s => s.KillSwitch = value));
+            Toggle(network, "Adapter", vm.Settings.VirtualAdapter, value => vm.Update(s => s.VirtualAdapter = value));
+        }
+        else
+            Paragraph(network, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
+        var restore = MakeButton("Restore", () => Act(vm.Restore));
+        restore.IsEnabled = vm.Ready;
+        network.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)), restore));
 
         var updates = Card();
         Heading(updates, "AppUpdates");
@@ -497,7 +525,8 @@ internal sealed partial class MainWindow : Window
         trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
         menu.Items.Add(trayConnect);
         menu.Items.Add(trayDisconnect);
-        menu.Items.Add(L("Restore"), null, async (_, _) => await Act(vm.Restore));
+        trayRestore = new Forms.ToolStripMenuItem(L("Restore"), null, async (_, _) => await Act(vm.Restore));
+        menu.Items.Add(trayRestore);
         menu.Items.Add(L("Exit"), null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
     }
@@ -517,7 +546,7 @@ internal sealed partial class MainWindow : Window
             external.Text = vm.Status.ExternalIp?.ToString() ?? "—";
             external.ToolTip = vm.Status.ExternalIp?.ToString();
         }
-        bool canConnect = !vm.Busy && vm.Ready && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
+        bool canConnect = !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
         bool canDisconnect = !vm.Busy && vm.Ready && !vm.Status.Offline;
         if (connectionAction is not null)
         {
@@ -529,10 +558,11 @@ internal sealed partial class MainWindow : Window
                 AutomationProperties.SetName(connectionAction, label);
             }
             connectionAction.Style = action == "Disconnect" && connected ? theme.Secondary : theme.Primary;
-            connectionAction.IsEnabled = !vm.Busy && vm.Ready;
+            connectionAction.IsEnabled = canConnect || canDisconnect;
         }
         if (trayConnect is not null) trayConnect.Enabled = canConnect;
         if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
+        if (trayRestore is not null) trayRestore.Enabled = vm.Ready;
         tray.Text = "RouteDesk · " + L(vm.Status.State.ToString());
         notification.Text = vm.Busy ? L("Busy") :
             vm.Notice is { } notice ? L(notice) : "";
@@ -663,6 +693,28 @@ internal sealed partial class MainWindow : Window
         config.MaxLength = 1024 * 1024;
         fields.Children.Add(config);
         if (ConfirmDialog(dialog, fields)) await Act(() => vm.Import(name.Text, () => config.Text));
+    }
+
+    private async Task ImportVless()
+    {
+        var dialog = Dialog("ImportVlessTitle", 630, 310, out var fields);
+        Paragraph(fields, L("XrayLinkPrivacy"));
+        Heading(fields, "VlessLink");
+        var link = Input("", 120);
+        link.MaxLength = 8192;
+        link.AcceptsReturn = true;
+        link.TextWrapping = TextWrapping.Wrap;
+        link.FlowDirection = FlowDirection.LeftToRight;
+        fields.Children.Add(link);
+        if (ConfirmDialog(dialog, fields)) await Act(() => vm.ImportVless(link.Text));
+    }
+
+    private Button VlessImportButton()
+    {
+        var button = MakeButton("ImportVless", ImportVless);
+        button.IsEnabled = vm.XrayArchitectureSupported;
+        if (!vm.XrayArchitectureSupported) button.ToolTip = L("UnsupportedXrayArchitecture");
+        return button;
     }
 
     private async Task Rename()

@@ -4,8 +4,10 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using RouteDesk.Core;
 using RouteDesk.WireSock;
@@ -54,6 +56,9 @@ internal sealed partial class MainViewModel
     public Profile? Selected { get; private set; }
     public TunnelStatus Status { get; private set; } = new(TunnelState.Unknown);
     public bool Ready => cli is not null;
+    public bool SelectedEngineReady => Selected?.Engine == ProfileEngine.WireGuard && Ready;
+    public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
+        RuntimeInformation.OSArchitecture == Architecture.X64 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
     public bool Busy { get; private set; }
     public string? Notice { get; private set; }
     public bool IsError { get; private set; }
@@ -67,7 +72,7 @@ internal sealed partial class MainViewModel
             await Detect();
             if (Ready)
                 await AutoConnectIfConfigured();
-            else
+            else if (Selected?.Engine != ProfileEngine.Xray)
                 await InstallCore(null, approve);
         });
     }
@@ -140,7 +145,7 @@ internal sealed partial class MainViewModel
     }
 
     private Task AutoConnectIfConfigured() =>
-        Settings.AutoConnect && Selected is not null && Status.Offline ? ConnectCore() : Task.CompletedTask;
+        Settings.AutoConnect && Selected is { Engine: ProfileEngine.WireGuard } && Status.Offline ? ConnectCore() : Task.CompletedTask;
 
     public Task Connect() => Execute("Connect", ConnectCore);
     public Task ReconnectWithVirtualAdapter() => Execute("Connect", async () =>
@@ -172,6 +177,7 @@ internal sealed partial class MainViewModel
 
     private async Task ConnectCore(Profile profile)
     {
+        if (profile.Engine == ProfileEngine.Xray) throw new ConfigException("XrayTunnelBlocked");
         var client = RequireCli();
         var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
         var config = parsed.Render(profile.Mode, profile.Paths);
@@ -220,6 +226,21 @@ internal sealed partial class MainViewModel
         Notice = config.RemovedHooks ? "HooksRemoved" : "ProfileSaved";
     });
 
+    public Task ImportVless(string link) => Execute("ImportProfile", () =>
+    {
+        if (!XrayArchitectureSupported) throw new ConfigException("UnsupportedXrayArchitecture");
+        var config = XrayLink.Parse(link);
+        var profile = new Profile
+        {
+            Name = ValidateName(config.Name),
+            Engine = ProfileEngine.Xray,
+            ProtectedConfig = Protect(JsonSerializer.Serialize(config))
+        };
+        Settings.Profiles.Add(profile);
+        SelectCore(profile);
+        Notice = "XrayProfileSaved";
+    });
+
     public Task Select(Profile? profile) => Execute("SelectProfile", () => SelectCore(profile));
 
     private void SelectCore(Profile? profile)
@@ -252,6 +273,7 @@ internal sealed partial class MainViewModel
     public Task Export(string file) => Execute("ExportProfile", () =>
     {
         var profile = RequireProfile();
+        if (profile.Engine != ProfileEngine.WireGuard) throw new ConfigException("XrayExportUnsupported");
         var config = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
         var text = profile.Mode == SplitMode.Include && profile.Paths.Count == 0 ? config.Render() :
             config.Render(profile.Mode, profile.Paths);
@@ -262,12 +284,30 @@ internal sealed partial class MainViewModel
     public Task AddPaths(IEnumerable<string> paths) => Execute("AddPaths", () =>
     {
         var profile = RequireProfile();
-        var additions = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (additions.Any(path => !WireGuardConfig.ValidPath(path) ||
-            !(Directory.Exists(path) || (File.Exists(path) && Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase)))))
-            throw new ConfigException("BadPath");
+        var additions = paths.ToArray();
+        if (profile.Engine == ProfileEngine.Xray)
+        {
+            if (!XrayArchitectureSupported) throw new ConfigException("UnsupportedXrayArchitecture");
+            for (int index = 0; index < additions.Length; index++)
+            {
+                string path = additions[index];
+                bool directory = Directory.Exists(path);
+                if (!directory && (!File.Exists(path) || !Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase)))
+                    throw new ConfigException("BadXrayPath");
+                additions[index] = XrayProcessPath.CanonicalizeExisting(path, directory);
+            }
+            additions = additions.Distinct(StringComparer.Ordinal).ToArray();
+        }
+        else
+        {
+            additions = additions.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (additions.Any(path => !WireGuardConfig.ValidPath(path) ||
+                !(Directory.Exists(path) || (File.Exists(path) && Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase)))))
+                throw new ConfigException("BadPath");
+        }
         foreach (var path in additions)
-            if (!profile.Paths.Contains(path, StringComparer.OrdinalIgnoreCase)) profile.Paths.Add(path);
+            if (!profile.Paths.Contains(path, profile.Engine == ProfileEngine.Xray
+                ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)) profile.Paths.Add(path);
         Save();
     });
 

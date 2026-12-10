@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -23,7 +24,7 @@ internal sealed partial class MainWindow
         Profile? via = null;
         var profiles = new ComboBox
         {
-            ItemsSource = vm.Settings.Profiles,
+            ItemsSource = vm.Settings.Profiles.Where(profile => profile.Engine == ProfileEngine.WireGuard).ToArray(),
             DisplayMemberPath = nameof(Profile.Name),
             SelectedItem = vm.Selected,
             MinHeight = 34,

@@ -75,13 +75,119 @@ Reject(() => WireGuardConfig.Parse(config.Replace("fd00::2/128", "fd00::2/129"))
 Reject(() => WireGuardConfig.Parse(config.Replace("51820", "0")), "BadEndpoint");
 Reject(() => WireGuardConfig.Parse(config.Replace("[Peer]", "[Unknown]")), "BadSection");
 
+string transientId = Guid.NewGuid().ToString("D");
+string transientPublicKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+var realityNode = XrayLink.Parse($"vless://{transientId}@Example.COM:443?encryption=none&security=reality&type=tcp&sni=front.example&fp=chrome&pbk={transientPublicKey}&sid=ab12#Game%20Proxy");
+Check(realityNode.Security == XraySecurity.Reality && realityNode.Address == "example.com" &&
+    realityNode.Name == "Game Proxy" && realityNode.Id == transientId,
+    "Parse supported VLESS REALITY links");
+var tlsNode = XrayLink.Parse($"vless://{Guid.NewGuid():D}@tls.example:443?encryption=none&security=tls&type=raw&sni=tls.example&alpn=h2,http%2F1.1");
+Check(tlsNode.Security == XraySecurity.Tls && tlsNode.Alpn?.SequenceEqual(["h2", "http/1.1"]) == true,
+    "Parse supported VLESS TLS parameters");
+var ipv6Node = XrayLink.Parse($"vless://{Guid.NewGuid():D}@[2001:db8::8]:443?encryption=none&security=tls");
+Check(ipv6Node.Address == "2001:db8::8", "Normalize bracketed IPv6 VLESS server addresses");
+Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=tls&type=ws&path=%2Fgame"), "UnsupportedXrayTransport");
+Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=tls&packetEncoding=xudp"), "UnknownVlessParameter");
+Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=reality&sni=front.example&pbk=bad"), "BadRealityParameters");
+Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=reality&sni=front.example&pbk={transientPublicKey}=="), "BadRealityParameters");
+RejectAny(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:70000?encryption=none&security=tls"), "BadVlessAddress", "BadVlessLink");
+Reject(() => XrayLink.Parse($"vless://not-a-uuid@host.example:443?encryption=none&security=tls"), "BadVlessId");
+
+string gameFile = XrayProcessPath.Normalize(@"c:\Games\آزمایش\client.exe", directory: false);
+string gameFolder = XrayProcessPath.Normalize(@"C:\Games\آزمایش", directory: true);
+string similarlyNamedFolder = XrayProcessPath.Normalize(@"C:\Games\آزمایش2", directory: true);
+string secondSameName = XrayProcessPath.Normalize(@"D:\Other\client.exe", directory: false);
+Check(gameFile == "C:/Games/آزمایش/client.exe" && gameFolder.EndsWith("/", StringComparison.Ordinal) &&
+    !similarlyNamedFolder.StartsWith(gameFolder, StringComparison.OrdinalIgnoreCase),
+    "Normalize Windows process paths and keep folder-prefix boundaries");
+Check(gameFile.EndsWith("/client.exe", StringComparison.Ordinal) && secondSameName.EndsWith("/client.exe", StringComparison.Ordinal) &&
+    !gameFile.Equals(secondSameName, StringComparison.OrdinalIgnoreCase),
+    "Keep same-named executables distinct by full path");
+Check(XrayProcessPath.Normalize(@"C:\Program Files\بازی\client.exe", false).Contains("Program Files/بازی", StringComparison.Ordinal),
+    "Retain spaces and Persian characters in process paths");
+Check(XrayProcessPath.Normalize(@"C:\Games\A,B\client.exe", false).Contains("A,B", StringComparison.Ordinal),
+    "Retain commas in JSON-escaped process paths");
+Reject(() => XrayProcessPath.Normalize(@"\\server\share\app.exe", false), "UnsupportedXrayPath");
+if (OperatingSystem.IsWindows())
+{
+    string caseTestFolder = Path.Combine(Path.GetTempPath(), $"RouteDesk Xray {Guid.NewGuid():N}");
+    try
+    {
+        Directory.CreateDirectory(caseTestFolder);
+        string caseTestFile = Path.Combine(caseTestFolder, "Client.EXE");
+        File.WriteAllBytes(caseTestFile, Array.Empty<byte>());
+        string canonical = XrayProcessPath.CanonicalizeExisting(Path.Combine(caseTestFolder.ToLowerInvariant(), "client.exe"), false);
+        Check(canonical.EndsWith("/Client.EXE", StringComparison.Ordinal),
+            "Resolve an existing Windows process path to on-disk casing");
+    }
+    finally
+    {
+        if (Directory.Exists(caseTestFolder)) Directory.Delete(caseTestFolder, recursive: true);
+    }
+}
+
+string includeJson = XrayConfigBuilder.Build(realityNode, SplitMode.Include,
+    [@"C:\Games\آزمایش\client.exe", @"C:\Games\آزمایش\client.exe", @"c:\games\آزمایش\CLIENT.EXE",
+        @"C:\Games\آزمایش", @"C:\Games\آزمایش2", @"D:\Other\client.exe"],
+    Guid.NewGuid(), path => !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+using (var document = JsonDocument.Parse(includeJson))
+{
+    var root = document.RootElement;
+    var tun = root.GetProperty("inbounds")[0].GetProperty("settings");
+    var rules = root.GetProperty("routing").GetProperty("rules");
+    var process = rules[3];
+    int lastRule = rules.GetArrayLength() - 1;
+    Check(tun.GetProperty("autoSystemRoutingTable").GetArrayLength() == 2 &&
+        tun.GetProperty("autoSystemWfpBlockLeak").GetArrayLength() == 2 &&
+        tun.GetProperty("autoOutboundsInterface").GetString() == "auto",
+        "Generate explicit dual-stack TUN, DNS-leak filters and loop protection");
+    Check(rules[0].GetProperty("ip").GetArrayLength() == 2 && rules[1].GetProperty("port").GetInt32() == 53 &&
+        rules[1].GetProperty("network").GetString() == "tcp,udp" &&
+        rules[2].GetProperty("ip")[1].GetString() == "fe80::/10",
+        "Route loopback, DNS and LAN/IPv6 before app rules");
+    Check(process.GetProperty("process").GetArrayLength() == 5 &&
+        process.GetProperty("process")[0].GetString() == "C:/Games/آزمایش/client.exe" &&
+        process.GetProperty("process")[1].GetString() == "C:/games/آزمایش/CLIENT.EXE" &&
+        process.GetProperty("process")[2].GetString() == "C:/Games/آزمایش/" &&
+        process.GetProperty("process")[3].GetString() == "C:/Games/آزمایش2/" &&
+        process.GetProperty("outboundTag").GetString() == "proxy" &&
+        rules[lastRule].GetProperty("outboundTag").GetString() == "direct",
+        "Generate Include process precedence, exact files and folder matching");
+    Check(root.GetProperty("outbounds")[2].GetProperty("streamSettings").GetProperty("sockopt")
+        .GetProperty("dialerProxy").GetString() == "proxy",
+        "Send system DNS through the configured proxy outbound");
+}
+string excludeJson = XrayConfigBuilder.Build(tlsNode, SplitMode.Exclude, [], Guid.NewGuid());
+using (var document = JsonDocument.Parse(excludeJson))
+{
+    var rules = document.RootElement.GetProperty("routing").GetProperty("rules");
+    int lastRule = rules.GetArrayLength() - 1;
+    Check(rules[lastRule].GetProperty("outboundTag").GetString() == "proxy" && rules.GetArrayLength() == 4,
+        "Empty Exclude list proxies the default while retaining system routes");
+}
+string excludePathsJson = XrayConfigBuilder.Build(tlsNode, SplitMode.Exclude,
+    [@"C:\Apps\browser.exe"], Guid.NewGuid());
+using (var document = JsonDocument.Parse(excludePathsJson))
+{
+    var rules = document.RootElement.GetProperty("routing").GetProperty("rules");
+    int lastRule = rules.GetArrayLength() - 1;
+    Check(rules[3].GetProperty("outboundTag").GetString() == "direct" &&
+        rules[lastRule].GetProperty("outboundTag").GetString() == "proxy",
+        "Generate Exclude process priority before proxy fallback");
+}
+Reject(() => XrayConfigBuilder.Build(realityNode, SplitMode.Include, [], Guid.NewGuid()), "NoPaths");
+var legacySettings = JsonSerializer.Deserialize<Settings>("""{"Profiles":[{"Name":"legacy","ProtectedConfig":"ciphertext"}]}""")!;
+Check(legacySettings.Profiles.Single().Engine == ProfileEngine.WireGuard,
+    "Treat profiles serialized before engine selection as WireGuard");
+
 var settingsPath = Path.Combine(Path.GetTempPath(), $"RouteDesk-test-{Guid.NewGuid():N}", "settings.json");
 try
 {
     var store = new SettingsStore(settingsPath);
     var profile = new Profile { Name = "آزمون", Paths = [.. paths], Mode = SplitMode.Exclude, ProtectedConfig = "ciphertext-fixture",
         MeasuredTraffic = new TrafficAmount(1234, 5678) };
-    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile], KillSwitch = true, AutoConnect = true };
+    var xrayProfile = new Profile { Name = "VLESS fixture", Engine = ProfileEngine.Xray, ProtectedConfig = "dpapi-ciphertext-fixture" };
+    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, xrayProfile], KillSwitch = true, AutoConnect = true };
     settings.ManagedProfiles.Add(profile.Id);
     store.Save(settings);
     var reloaded = store.Load();
@@ -90,6 +196,9 @@ try
         reloaded.KillSwitch && reloaded.AutoConnect && reloaded.ManagedProfiles.Contains(profile.Id), "Reload profile, split rules and settings");
     Check(!File.ReadAllText(settingsPath).Contains(key), "Settings schema only stores protected config");
     Check(reloaded.Profiles[0].MeasuredTraffic == profile.MeasuredTraffic, "Restore recorded traffic totals");
+    Check(reloaded.Profiles[1].Id == xrayProfile.Id && reloaded.Profiles[1].Engine == ProfileEngine.Xray &&
+        reloaded.Profiles[1].ProtectedConfig == xrayProfile.ProtectedConfig,
+        "Persist the Xray engine type and protected profile payload");
     settings.LightTheme = true;
     store.Save(settings);
     File.WriteAllText(settingsPath, "{broken");
@@ -230,6 +339,17 @@ static void Reject(Func<object> action, string error)
     try { action(); }
     catch (ConfigException e) when (e.Message == error) { Check(true, error); return; }
     throw new InvalidOperationException(error);
+}
+
+static void RejectAny(Func<object> action, params string[] errors)
+{
+    try { action(); }
+    catch (ConfigException e) when (errors.Contains(e.Message, StringComparer.Ordinal))
+    {
+        Check(true, "Reject an out-of-range VLESS server port");
+        return;
+    }
+    throw new InvalidOperationException("Reject an out-of-range VLESS server port");
 }
 
 sealed class FakeRunner : IProcessRunner

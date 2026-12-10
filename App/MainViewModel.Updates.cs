@@ -116,6 +116,7 @@ internal sealed partial class MainViewModel
     private async Task<PreparedAppUpdate?> WithUpdateRoute(Profile? via, Func<UpdateTransport, Task<PreparedAppUpdate?>> download,
         IProgress<AppUpdateProgress> progress, CancellationToken token)
     {
+        if (via?.Engine == ProfileEngine.Xray) throw new WireSockException("XrayUpdateRouteUnsupported");
         var client = via is null ? cli : RequireCli();
         if (client is null)
         {

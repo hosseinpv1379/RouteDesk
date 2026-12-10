@@ -4,11 +4,14 @@ using System.Text.Json.Serialization;
 namespace RouteDesk.Core;
 
 public enum SplitMode { Include, Exclude }
+public enum ProfileEngine { WireGuard, Xray }
 
 public sealed class Profile
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
+    // WireGuard is zero so profiles serialized before engine selection remain compatible.
+    public ProfileEngine Engine { get; set; }
     public string ProtectedConfig { get; set; } = "";
     public List<string> Paths { get; set; } = [];
     public SplitMode Mode { get; set; }
