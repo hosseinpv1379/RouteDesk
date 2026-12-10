@@ -7,7 +7,9 @@ alwaysApply: true
 
 After completing edits in this repository, ask the user whether to build, publish a release, or both. Ask in the user's language.
 
-Start a build or release only after the user authorizes it. Approval already given for the current edits is sufficient.
+Start a build or release only after the user authorizes it. A direct request to build, commit, push, tag, or publish the current changes is sufficient authorization; do not ask again. Approval already given for the current edits is sufficient.
+
+For a versioned release, update `Directory.Build.props` and `App/app.manifest` together, keep the README's current-version summary accurate, and use a `v<version>` tag matching the project version. Keep unrelated user changes out of the release commit. Attempt the local build when requested, then check the tag-triggered GitHub Actions build before treating the release as complete. The tag workflow builds and publishes the release assets.
 
 Example: «می‌خوای بیلد بگیرم، ریلیز کنم، یا هر دو؟»
 

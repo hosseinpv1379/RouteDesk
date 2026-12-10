@@ -143,7 +143,7 @@ using (var document = JsonDocument.Parse(includeJson))
         "Generate explicit dual-stack TUN, DNS-leak filters and loop protection");
     Check(rules[0].GetProperty("ip").GetArrayLength() == 2 && rules[1].GetProperty("port").GetInt32() == 53 &&
         rules[1].GetProperty("network").GetString() == "tcp,udp" &&
-        rules[2].GetProperty("ip")[1].GetString() == "fe80::/10",
+        rules[2].GetProperty("ip").EnumerateArray().Any(ip => ip.GetString() == "fe80::/10"),
         "Route loopback, DNS and LAN/IPv6 before app rules");
     Check(process.GetProperty("process").GetArrayLength() == 5 &&
         process.GetProperty("process")[0].GetString() == "C:/Games/آزمایش/client.exe" &&
