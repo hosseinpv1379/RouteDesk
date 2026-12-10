@@ -8,8 +8,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$offline = Join-Path $Product 'RouteDesk-Offline-Setup.exe'
-$portable = Join-Path $Product 'RouteDesk-win-x64.exe'
+$offline = Join-Path $Product 'RouteDesk-Offline-Setup-x64.exe'
+$setupHelper = Join-Path $Product 'RouteDesk-Prerequisites-x64.exe'
+$installedPayload = Join-Path $Product 'RouteDesk-Installed-x64.exe'
+$helperPrefix = ''
+if (!(Test-Path -LiteralPath $offline)) {
+    # Older build artifacts used their self-contained desktop executable for both purposes.
+    $offline = Join-Path $Product 'RouteDesk-Offline-Setup.exe'
+    $setupHelper = Join-Path $Product 'RouteDesk-win-x64.exe'
+    $installedPayload = $setupHelper
+    $helperPrefix = '--offline-setup '
+}
 $directory = Join-Path $env:RUNNER_TEMP 'RouteDesk Offline'
 $destination = Join-Path $directory 'Custom Install'
 $settingsFolder = Join-Path $env:LOCALAPPDATA 'RouteDesk'
@@ -92,7 +101,7 @@ if ($RequireCleanRuntime) {
     }
 }
 
-$probe = Start-Process $portable -ArgumentList '--offline-setup probe x64' -Wait -PassThru
+$probe = Start-Process $setupHelper -ArgumentList "${helperPrefix}probe x64" -Wait -PassThru
 if ($probe.ExitCode -notin 10, 11 -or ($RequireCleanRuntime -and $probe.ExitCode -ne 11)) {
     throw "Unexpected initial prerequisite state. Probe exit: $($probe.ExitCode)."
 }
@@ -102,7 +111,7 @@ $null = New-Item -ItemType Directory -Path $directory, $settingsFolder -Force
 if (Test-Path -LiteralPath $settings) { throw 'Expected a fresh RouteDesk settings directory for this smoke test.' }
 Set-Content -LiteralPath $settings -Value '{"LightTheme":true}'
 $settingsHash = (Get-FileHash -LiteralPath $settings).Hash
-$expectedApp = (Get-FileHash -LiteralPath $portable).Hash
+$expectedApp = (Get-FileHash -LiteralPath $installedPayload).Hash
 $adapters = @(Get-NetAdapter | Where-Object Status -eq Up)
 if (!$adapters.Count) { throw 'Expected an active adapter to disconnect for the smoke test.' }
 $declineLog = Join-Path $directory 'Declined.log'
@@ -125,14 +134,14 @@ try {
     $badPayload = Join-Path $directory 'Invalid Payload'
     $null = New-Item -ItemType Directory -Path $badPayload
     $helper = Join-Path $badPayload 'RouteDesk.exe'
-    Copy-Item -LiteralPath $portable -Destination $helper
+    Copy-Item -LiteralPath $setupHelper -Destination $helper
     Set-Content -LiteralPath (Join-Path $badPayload 'DesktopRuntime-x64.exe') -Value 'invalid runtime'
     $badWireSock = Join-Path $badPayload 'WireSock-x64.exe'
     Set-Content -LiteralPath $badWireSock -Value 'invalid WireSock installer'
-    $probe = Start-Process $helper -ArgumentList '--offline-setup install x64' -Wait -PassThru
+    $probe = Start-Process $helper -ArgumentList "${helperPrefix}install x64" -Wait -PassThru
     if ($probe.ExitCode -ne 12) { throw 'The offline helper did not reject the corrupt payload.' }
     Copy-Item -LiteralPath (Join-Path $Product 'RouteDesk-win-arm64.exe') -Destination $badWireSock -Force
-    $probe = Start-Process $helper -ArgumentList '--offline-setup install x64' -Wait -PassThru
+    $probe = Start-Process $helper -ArgumentList "${helperPrefix}install x64" -Wait -PassThru
     if ($probe.ExitCode -ne 12) { throw 'The offline helper did not reject the wrong architecture payload.' }
 
     $cleanArguments = @('/AcceptPrerequisiteLicenses=1', "/DIR=`"$destination`"")

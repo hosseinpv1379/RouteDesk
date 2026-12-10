@@ -26,22 +26,24 @@ public static class OfflineInstallation
         try
         {
             if (architecture != InstallerReleases.WindowsArchitecture) return InvalidPackage;
-            if (Dependency.DetectInstallation() is { } installed && installed.Version >= Dependency.MinimumVersion)
-                return Ready;
-
+            bool runtimeOnly = operation is "probe-runtime" or "install-runtime";
+            if (!runtimeOnly && operation is not ("probe" or "install")) return SetupFailed;
             bool needsRuntime = !Dependency.HasDesktopRuntime();
-            if (operation == "probe") return needsRuntime ? DesktopRuntimeMissing : WireSockMissing;
-            if (operation != "install") return SetupFailed;
+            bool needsWireSock = !runtimeOnly && !HasWireSock();
+            if (!needsRuntime && !needsWireSock) return Ready;
+            if (operation is "probe" or "probe-runtime")
+                return needsRuntime ? DesktopRuntimeMissing : WireSockMissing;
 
             // Keep the validated files open without write or delete sharing until the installers finish.
             string wireSockPath = Path.Combine(AppContext.BaseDirectory, $"WireSock-{architecture}.exe");
             string runtimePath = Path.Combine(AppContext.BaseDirectory, $"DesktopRuntime-{architecture}.exe");
-            using var wireSock = File.OpenRead(wireSockPath);
-            using var runtime = File.OpenRead(runtimePath);
-            if (!await InstallerPackage.Matches(wireSock, Dependency.CurrentRelease()) ||
-                !await InstallerPackage.Matches(runtime, Dependency.DesktopRelease()))
+            using var wireSock = needsWireSock ? File.OpenRead(wireSockPath) : null;
+            using var runtime = needsRuntime ? File.OpenRead(runtimePath) : null;
+            if ((wireSock is not null && !await InstallerPackage.Matches(wireSock, Dependency.CurrentRelease())) ||
+                (runtime is not null && !await InstallerPackage.Matches(runtime, Dependency.DesktopRelease())))
                 return InvalidPackage;
-            if (!VerifySignature(wireSock) || !VerifySignature(runtime))
+            if ((wireSock is not null && !VerifySignature(wireSock)) ||
+                (runtime is not null && !VerifySignature(runtime)))
                 return BadSignature;
 
             int result;
@@ -52,7 +54,9 @@ public static class OfflineInstallation
                 result = await InstallerPackage.InstallApproved(needsRuntime
                     ? () => RunPrerequisite(runtimePath, "/install", "/quiet", "/norestart")
                     : null, Dependency.HasDesktopRuntime,
-                    () => RunPrerequisite(wireSockPath, "/quiet", "/norestart", "InstallDotNet=false", "StartApp=0"));
+                    needsWireSock
+                        ? () => RunPrerequisite(wireSockPath, "/quiet", "/norestart", "InstallDotNet=false", "StartApp=0")
+                        : () => Task.FromResult(0));
             }
             catch (WireSockException e) when (e.Message == "RuntimeSetupFailed")
             {
@@ -63,7 +67,7 @@ public static class OfflineInstallation
             {
                 3010 or 1641 => Reboot,
                 1602 => Cancelled,
-                0 when Dependency.DetectInstallation() is { } cli && cli.Version >= Dependency.MinimumVersion => Ready,
+                0 when runtimeOnly || HasWireSock() => Ready,
                 0 => CliMissing,
                 _ => WireSockFailed
             };
@@ -72,6 +76,9 @@ public static class OfflineInstallation
         catch (IOException) { return InvalidPackage; }
         catch (Exception) { return SetupFailed; }
     }
+
+    private static bool HasWireSock() => Dependency.DetectInstallation() is { } installation &&
+        installation.Version >= Dependency.MinimumVersion;
 
     private static async Task<int> RunPrerequisite(string path, params string[] arguments)
     {

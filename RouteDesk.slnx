@@ -2,5 +2,6 @@
   <Project Path="App/App.csproj" />
   <Project Path="Core/Core.csproj" />
   <Project Path="WireSock/WireSock.csproj" />
+  <Project Path="SetupHelper/SetupHelper.csproj" />
   <Project Path="Tests/Tests.csproj" />
 </Solution>

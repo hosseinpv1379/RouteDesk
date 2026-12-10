@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Destination,
-    [string] $Cache
+    [string] $Cache,
+    [ValidateSet('x64', 'arm64', 'x86')] [string[]] $Architecture = @('x64', 'arm64', 'x86')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,9 +50,10 @@ $null = New-Item -ItemType Directory -Force -Path $Destination
 foreach ($key in @('wireSock', 'desktopRuntime')) {
     $product = $manifest[$key]
     $kind = $key.Substring(0, 1).ToUpperInvariant() + $key.Substring(1)
-    foreach ($architecture in @('x64', 'arm64', 'x86')) {
-        $package = $product.packages[$architecture]
-        $name = "$kind-$architecture.exe"
+    foreach ($target in $Architecture) {
+        $arch = $target.ToLowerInvariant()
+        $package = $product.packages[$arch]
+        $name = "$kind-$arch.exe"
         $path = Join-Path $Destination $name
         if ($Cache) {
             Copy-Item -LiteralPath (Join-Path $Cache $name) -Destination $path

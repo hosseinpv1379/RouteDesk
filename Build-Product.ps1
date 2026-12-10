@@ -8,6 +8,7 @@ param(
     [switch] $Offline,
     [switch] $Installer,
     [switch] $OfflineInstaller,
+    [switch] $UseSigning,
     [string] $PrerequisiteCache,
     [string] $InnoSetupCompiler
 )
@@ -17,7 +18,6 @@ Set-StrictMode -Version Latest
 $project = Join-Path $PSScriptRoot 'App/App.csproj'
 $output = Join-Path $PSScriptRoot 'product'
 $setupName = 'RouteDesk-Setup.exe'
-$offlineSetupName = 'RouteDesk-Offline-Setup.exe'
 if ($PrerequisiteCache -and -not $OfflineInstaller) {
     throw '-PrerequisiteCache requires -OfflineInstaller.'
 }
@@ -25,7 +25,7 @@ if ($OfflineInstaller -and (-not $IsWindows -or ($Offline -and -not $Prerequisit
     throw 'The offline installer requires Windows for Authenticode validation, and -Offline requires -PrerequisiteCache.'
 }
 if ($Installer -or $OfflineInstaller) {
-    if (@('win-x64', 'win-arm64', 'win-x86').Where({ $_ -notin $Runtime }).Count -gt 0) {
+    if ($Installer -and @('win-x64', 'win-arm64', 'win-x86').Where({ $_ -notin $Runtime }).Count -gt 0) {
         throw 'Building Setup requires all three Windows runtimes.'
     }
     if (-not $InnoSetupCompiler) {
@@ -41,65 +41,93 @@ if ($Installer -or $OfflineInstaller) {
 }
 $staging = Join-Path $output ('.stage-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Force -Path $staging
+
+function Publish-Executable {
+    param([string] $ProjectPath, [string] $Rid, [string] $AssemblyName, [string] $OutputName,
+        [bool] $SelfContained, [switch] $Trim)
+    $publish = Join-Path $staging ([IO.Path]::GetFileNameWithoutExtension($OutputName))
+    $options = @('publish', $ProjectPath, '-c', 'Release', '-r', $Rid,
+        '--self-contained', $SelfContained.ToString().ToLowerInvariant(), '--disable-build-servers',
+        '-p:PublishSingleFile=true', '-p:DebugType=None', '-o', $publish)
+    if ($SelfContained) {
+        $options += '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=true'
+    }
+    if ($Trim) { $options += '-p:PublishTrimmed=true', '-p:InvariantGlobalization=true' }
+    if ($PackageSource) { $options += @('--source', $PackageSource) }
+    if ($Offline) { $options += '-p:NuGetAudit=false' }
+    & $DotNet @options
+    if ($LASTEXITCODE -ne 0) { throw "Publish failed for $OutputName." }
+    $files = @(Get-ChildItem -LiteralPath $publish -File -Recurse)
+    if ($files.Count -ne 1 -or $files[0].Name -ne "$AssemblyName.exe") {
+        throw "Expected a single $AssemblyName.exe for $OutputName."
+    }
+    [IO.File]::Move($files[0].FullName, (Join-Path $staging $OutputName))
+}
+
 try {
+    $architectures = @($Runtime | ForEach-Object { $_.Substring(4).ToLowerInvariant() } | Select-Object -Unique)
     if ($OfflineInstaller) {
         $prerequisites = Join-Path $staging 'prerequisites'
-        & (Join-Path $PSScriptRoot 'installer/Get-OfflinePayload.ps1') -Destination $prerequisites -Cache $PrerequisiteCache
+        & (Join-Path $PSScriptRoot 'installer/Get-OfflinePayload.ps1') -Destination $prerequisites `
+            -Cache $PrerequisiteCache -Architecture $architectures
     }
 
-    foreach ($rid in $Runtime) {
-        $publish = Join-Path $staging $rid
-        $options = @('publish', $project, '-c', 'Release', '-r', $rid, '--self-contained', 'true', '--disable-build-servers',
-            '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true',
-            '-p:EnableCompressionInSingleFile=true', '-p:DebugType=None', '-o', $publish)
-        if ($PackageSource) { $options += @('--source', $PackageSource) }
-        if ($Offline) { $options += '-p:NuGetAudit=false' }
-        & $DotNet @options
-        if ($LASTEXITCODE -ne 0) { throw "Publish failed for $rid." }
-        $files = @(Get-ChildItem -LiteralPath $publish -File -Recurse)
-        if ($files.Count -ne 1 -or $files[0].Name -ne 'RouteDesk.exe') {
-            throw "Expected one self-contained executable for $rid."
+    $published = [System.Collections.Generic.List[string]]::new()
+    $testPayloads = [System.Collections.Generic.List[string]]::new()
+    foreach ($architecture in $architectures) {
+        $rid = "win-$architecture"
+        $portable = "RouteDesk-$rid.exe"
+        Publish-Executable $project $rid 'RouteDesk' $portable $true
+        $published.Add($portable)
+        if ($Installer -or $OfflineInstaller) {
+            $installed = "RouteDesk-Installed-$architecture.exe"
+            $helper = "RouteDesk-Prerequisites-$architecture.exe"
+            Publish-Executable $project $rid 'RouteDesk' $installed $false
+            Publish-Executable (Join-Path $PSScriptRoot 'SetupHelper/SetupHelper.csproj') $rid `
+                'RouteDesk-Prerequisites' $helper $true -Trim
+            $testPayloads.Add($installed)
+            $testPayloads.Add($helper)
         }
-        [IO.File]::Move($files[0].FullName, (Join-Path $staging "RouteDesk-$rid.exe"))
     }
 
     if ($Installer -or $OfflineInstaller) {
         $version = ([xml](Get-Content -Raw (Join-Path $PSScriptRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
         $script = Join-Path $PSScriptRoot 'installer/RouteDesk.iss'
         $compilerArgs = @("/DAppVersion=$version", "/DPayloadDir=$staging", "/O$staging")
+        if ($UseSigning) { $compilerArgs += '/DUseSigning' }
         if ($Installer) {
-            & $InnoSetupCompiler @compilerArgs $script
+            $releases = Get-Content -Raw (Join-Path $PSScriptRoot 'WireSock/InstallerReleases.json') |
+                ConvertFrom-Json -AsHashtable
+            $downloadArgs = foreach ($architecture in $architectures) {
+                $package = $releases.desktopRuntime.packages[$architecture]
+                "/DRuntimeUrl_$architecture=$($package.url)"
+                "/DRuntimeHash_$architecture=$($package.sha256)"
+            }
+            & $InnoSetupCompiler @compilerArgs @downloadArgs $script
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $setupName) -PathType Leaf)) {
                 throw 'RouteDesk installer compilation failed.'
             }
+            $published.Add($setupName)
         }
         if ($OfflineInstaller) {
-            & $InnoSetupCompiler @compilerArgs "/DOfflinePayloadDir=$prerequisites" $script
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $offlineSetupName) -PathType Leaf)) {
-                throw 'RouteDesk offline installer compilation failed.'
+            foreach ($architecture in $architectures) {
+                $name = "RouteDesk-Offline-Setup-$architecture.exe"
+                & $InnoSetupCompiler @compilerArgs "/DOfflinePayloadDir=$prerequisites" "/DTargetArchitecture=$architecture" $script
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $name) -PathType Leaf)) {
+                    throw "RouteDesk offline installer compilation failed for $architecture."
+                }
+                $published.Add($name)
             }
         }
     }
 
     $hashLines = [System.Collections.Generic.List[string]]::new()
-    foreach ($rid in $Runtime) {
-        $name = 'RouteDesk-' + $rid + '.exe'
-        $final = Join-Path $output $name
-        [IO.File]::Move((Join-Path $staging $name), $final, $true)
+    foreach ($name in ($published | Sort-Object)) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $staging $name)).Hash.ToLowerInvariant()
+        $hashLines.Add("$hash  $name")
     }
-    if ($Installer) {
-        [IO.File]::Move((Join-Path $staging $setupName), (Join-Path $output $setupName), $true)
-    }
-    if ($OfflineInstaller) {
-        [IO.File]::Move((Join-Path $staging $offlineSetupName), (Join-Path $output $offlineSetupName), $true)
-    }
-
-    $executables = Get-ChildItem -LiteralPath $output -Filter 'RouteDesk-*.exe' |
-        Where-Object { $_.Name -like 'RouteDesk-win-*.exe' -or ($Installer -and $_.Name -eq $setupName) -or
-            ($OfflineInstaller -and $_.Name -eq $offlineSetupName) } |
-        Sort-Object Name
-    foreach ($exe in $executables) {
-        $hashLines.Add(('{0}  {1}' -f (Get-FileHash -LiteralPath $exe.FullName).Hash.ToLowerInvariant(), $exe.Name))
+    foreach ($name in ($published + $testPayloads)) {
+        [IO.File]::Move((Join-Path $staging $name), (Join-Path $output $name), $true)
     }
     $checksums = Join-Path $staging 'SHA256SUMS.txt'
     [IO.File]::WriteAllLines($checksums, $hashLines, [Text.UTF8Encoding]::new($false))

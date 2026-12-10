@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Runtime.InteropServices;
 
 namespace RouteDesk.WireSock;
@@ -31,10 +32,13 @@ internal sealed record InstallerReleases(ProductRelease WireSock, ProductRelease
     private static InstallerReleases Load()
     {
         using var manifest = typeof(InstallerReleases).Assembly.GetManifestResourceStream("InstallerReleases.json")!;
-        return JsonSerializer.Deserialize<InstallerReleases>(manifest,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        return JsonSerializer.Deserialize(manifest, InstallerReleaseJsonContext.Default.InstallerReleases)!;
     }
 }
+
+[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
+[JsonSerializable(typeof(InstallerReleases))]
+internal partial class InstallerReleaseJsonContext : JsonSerializerContext;
 
 internal static class InstallerPackage
 {
