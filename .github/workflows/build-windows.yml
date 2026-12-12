@@ -174,7 +174,7 @@ jobs:
           # Only the offline installers are published; the checksum manifest is narrowed to them.
           files=(RouteDesk-x64.exe RouteDesk-arm64.exe RouteDesk-x86.exe)
           sha256sum --strict --check SHA256SUMS.txt
-          grep -E '^[0-9a-f]{64}  RouteDesk-(x64|arm64|x86)\.exe$' SHA256SUMS.txt > release-sums.txt
+          tr -d '\r' < SHA256SUMS.txt | grep -E '^[0-9a-f]{64}  RouteDesk-(x64|arm64|x86)\.exe$' > release-sums.txt
           (( $(wc -l < release-sums.txt) == ${#files[@]} ))
           mv release-sums.txt SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
