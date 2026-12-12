@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace RouteDesk.Core;
@@ -78,109 +79,108 @@ public static class XrayConfigBuilder
         }
 
         string adapterName = $"RouteDeskXray-{adapterId:N}";
-        object securitySettings = profile.Security == XraySecurity.Reality
-            ? new
+        JsonObject securitySettings = profile.Security == XraySecurity.Reality
+            ? new JsonObject
             {
-                serverName = profile.ServerName,
-                fingerprint = profile.Fingerprint ?? "chrome",
-                publicKey = profile.PublicKey,
-                shortId = profile.ShortId ?? "",
-                spiderX = profile.SpiderX
+                ["serverName"] = profile.ServerName,
+                ["fingerprint"] = profile.Fingerprint ?? "chrome",
+                ["publicKey"] = profile.PublicKey,
+                ["shortId"] = profile.ShortId ?? "",
+                ["spiderX"] = profile.SpiderX
             }
-            : new
+            : new JsonObject
             {
-                serverName = profile.ServerName,
-                fingerprint = profile.Fingerprint,
-                alpn = profile.Alpn
+                ["serverName"] = profile.ServerName,
+                ["fingerprint"] = profile.Fingerprint,
+                ["alpn"] = profile.Alpn is null ? null : StringArray(profile.Alpn)
             };
 
         string security = profile.Security == XraySecurity.Reality ? "reality" : "tls";
-        object streamSettings = new
+        var streamSettings = new JsonObject
         {
-            network = "raw",
-            security,
-            tlsSettings = profile.Security == XraySecurity.Tls ? securitySettings : null,
-            realitySettings = profile.Security == XraySecurity.Reality ? securitySettings : null
+            ["network"] = "raw",
+            ["security"] = security,
+            ["tlsSettings"] = profile.Security == XraySecurity.Tls ? securitySettings : null,
+            ["realitySettings"] = profile.Security == XraySecurity.Reality ? securitySettings : null
         };
 
-        var rules = new List<object>
+        var rules = new List<JsonNode?>
         {
-            new { type = "field", inboundTag = new[] { "tun-in" }, ip = LoopbackAddresses, outboundTag = "direct" },
-            new { type = "field", inboundTag = new[] { "tun-in" }, port = 53, network = "tcp,udp", outboundTag = "dns" },
-            new { type = "field", inboundTag = new[] { "tun-in" }, ip = LanAddresses, outboundTag = "direct" }
+            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LoopbackAddresses), ["outboundTag"] = "direct" },
+            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["port"] = 53, ["network"] = "tcp,udp", ["outboundTag"] = "dns" },
+            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LanAddresses), ["outboundTag"] = "direct" }
         };
 
         if (processPaths.Count > 0)
-            rules.Add(new
+            rules.Add(new JsonObject
             {
-                type = "field",
-                inboundTag = new[] { "tun-in" },
-                process = processPaths.ToArray(),
-                outboundTag = mode == SplitMode.Include ? "proxy" : "direct"
+                ["type"] = "field",
+                ["inboundTag"] = StringArray("tun-in"),
+                ["process"] = StringArray(processPaths.ToArray()),
+                ["outboundTag"] = mode == SplitMode.Include ? "proxy" : "direct"
             });
 
         string fallback = mode == SplitMode.Include ? "direct" : "proxy";
-        rules.Add(new { type = "field", inboundTag = new[] { "tun-in" }, outboundTag = fallback });
+        rules.Add(new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["outboundTag"] = fallback });
 
-        object config = new
+        var config = new JsonObject
         {
-            log = new { loglevel = "warning", access = "none" },
-            inbounds = new object[]
-            {
-                new
+            ["log"] = new JsonObject { ["loglevel"] = "warning", ["access"] = "none" },
+            ["inbounds"] = JsonArrayOf(
+                new JsonObject
                 {
-                    tag = "tun-in",
-                    protocol = "tun",
-                    settings = new
+                    ["tag"] = "tun-in",
+                    ["protocol"] = "tun",
+                    ["settings"] = new JsonObject
                     {
-                        name = adapterName,
-                        desc = "RouteDesk Xray",
-                        guid = adapterId.ToString("D"),
-                        mtu = 1500,
-                        gateway = new[] { "198.18.0.1/16", "fdfe:dcba:9876::1/64" },
-                        dns = new[] { "1.1.1.1", "2606:4700:4700::1111" },
-                        autoSystemRoutingTable = new[] { "0.0.0.0/0", "::/0" },
-                        autoOutboundsInterface = "auto",
-                        autoSystemWfpBlockLeak = new[] { "dns", "misconfigtun" }
+                        ["name"] = adapterName,
+                        ["desc"] = "RouteDesk Xray",
+                        ["guid"] = adapterId.ToString("D"),
+                        ["mtu"] = 1500,
+                        ["gateway"] = StringArray("198.18.0.1/16", "fdfe:dcba:9876::1/64"),
+                        ["dns"] = StringArray("1.1.1.1", "2606:4700:4700::1111"),
+                        ["autoSystemRoutingTable"] = StringArray("0.0.0.0/0", "::/0"),
+                        ["autoOutboundsInterface"] = "auto",
+                        ["autoSystemWfpBlockLeak"] = StringArray("dns", "misconfigtun")
                     }
-                }
-            },
-            outbounds = new object[]
-            {
-                new
+                }),
+            ["outbounds"] = JsonArrayOf(
+                new JsonObject
                 {
-                    tag = "proxy",
-                    protocol = "vless",
-                    settings = new
+                    ["tag"] = "proxy",
+                    ["protocol"] = "vless",
+                    ["settings"] = new JsonObject
                     {
-                        vnext = new[]
-                        {
-                            new
+                        ["vnext"] = JsonArrayOf(
+                            new JsonObject
                             {
-                                address = profile.Address,
-                                port = profile.Port,
-                                users = new[]
-                                {
-                                    new { id = profile.Id, encryption = "none", flow = profile.Flow }
-                                }
+                                ["address"] = profile.Address,
+                                ["port"] = profile.Port,
+                                ["users"] = JsonArrayOf(
+                                    new JsonObject { ["id"] = profile.Id, ["encryption"] = "none", ["flow"] = profile.Flow })
                             }
-                        }
+                        )
                     },
-                    streamSettings
+                    ["streamSettings"] = streamSettings
                 },
-                new { tag = "direct", protocol = "freedom" },
-                new
+                new JsonObject { ["tag"] = "direct", ["protocol"] = "freedom" },
+                new JsonObject
                 {
-                    tag = "dns",
-                    protocol = "dns",
-                    settings = new { rewriteAddress = "1.1.1.1", rewritePort = 53 },
-                    streamSettings = new { sockopt = new { dialerProxy = "proxy" } }
+                    ["tag"] = "dns",
+                    ["protocol"] = "dns",
+                    ["settings"] = new JsonObject { ["rewriteAddress"] = "1.1.1.1", ["rewritePort"] = 53 },
+                    ["streamSettings"] = new JsonObject { ["sockopt"] = new JsonObject { ["dialerProxy"] = "proxy" } }
                 },
-                new { tag = "block", protocol = "blackhole" }
-            },
-            routing = new { domainStrategy = "AsIs", rules }
+                new JsonObject { ["tag"] = "block", ["protocol"] = "blackhole" }
+            ),
+            ["routing"] = new JsonObject { ["domainStrategy"] = "AsIs", ["rules"] = JsonArrayOf(rules.ToArray()) }
         };
 
-        return JsonSerializer.Serialize(config, JsonOptions);
+        return config.ToJsonString(JsonOptions);
     }
+
+    private static JsonArray StringArray(params string[] values) =>
+        new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+
+    private static JsonArray JsonArrayOf(params JsonNode?[] values) => new(values);
 }

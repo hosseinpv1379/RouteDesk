@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using RouteDesk.Core;
 using RouteDesk.WireSock;
@@ -13,6 +16,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 namespace RouteDesk.App;
 
 internal readonly record struct RatePoint(TimeSpan Time, TrafficRate? Rate);
+internal sealed record ServerProbeReading(Guid ProfileId, string ProfileName, string Endpoint,
+    TunnelProbeSummary Summary);
 
 internal sealed partial class MainViewModel
 {
@@ -21,8 +26,30 @@ internal sealed partial class MainViewModel
     private TimeSpan lastTrafficSave;
     private bool trafficDirty;
 
+    public IReadOnlyList<TunnelSessionRecord> RecentSessions => Settings.Sessions
+        .OrderByDescending(session => session.StartedUtc).Take(20).ToArray();
+
+    private static async Task<(IPAddress? Address, TunnelProbeSummary? Summary)> ProbeEndpoint(string? host,
+        int attempts, int timeoutMilliseconds)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return (null, null);
+        try
+        {
+            var addresses = await Dns.GetHostAddressesAsync(host);
+            if (addresses.Length == 0) return (null, null);
+            var address = addresses[0];
+            return (address, await TunnelTelemetry.MeasureEndpoint(address, attempts, timeoutMilliseconds));
+        }
+        catch (Exception e) when (e is SocketException or ArgumentException or PingException or InvalidOperationException)
+        {
+            return (null, null);
+        }
+    }
+
     public bool TracksConnection => activeTelemetry is not null;
     public string? MeasuredProfile => activeTelemetry?.Profile.Name;
+    public int? TunnelMtu => activeTelemetry is { } active && ReadTunnel(active) is { } sample
+        ? sample.Properties.GetIPv4Properties()?.Mtu : null;
     public bool UsesVirtualAdapter => activeTelemetry?.UsesVirtualAdapter == true;
     public bool HasLatencyTarget => activeTelemetry?.LatencyTargets.Length > 0;
     public bool LatencyProbed => activeTelemetry?.LatencyProbed == true;
@@ -35,14 +62,100 @@ internal sealed partial class MainViewModel
     public IReadOnlyCollection<RatePoint> RateHistory =>
         activeTelemetry is { } active ? active.History : Array.Empty<RatePoint>();
 
+    public string? SelectedEndpointHost
+    {
+        get
+        {
+            if (Selected?.Engine != ProfileEngine.WireGuard) return null;
+            try { return WireGuardConfig.Parse(Unprotect(Selected.ProtectedConfig)).EndpointHost; }
+            catch (Exception e) when (e is ConfigException or CryptographicException or FormatException) { return null; }
+        }
+    }
+
+    public IReadOnlyList<IPAddress> SelectedTunnelDns
+    {
+        get
+        {
+            if (Selected?.Engine != ProfileEngine.WireGuard) return [];
+            try { return WireGuardConfig.Parse(Unprotect(Selected.ProtectedConfig)).DnsAddresses; }
+            catch (Exception e) when (e is ConfigException or CryptographicException or FormatException) { return []; }
+        }
+    }
+
+    public async Task<TunnelProbeSummary> ProbeTarget(IPAddress address, int port = 443)
+    {
+        var active = activeTelemetry;
+        if (Status.State != TunnelState.Connected || active is null)
+            throw new WireSockException("ProbeRequiresTunnel");
+        if (!active.Config.CanProbe(address)) throw new WireSockException("ProbeTargetNotRouted");
+        if (port is < 1 or > 65535) throw new WireSockException("BadProbePort");
+        var sample = await Task.Run(() => ReadTunnel(active));
+        if (active != activeTelemetry || Status.State != TunnelState.Connected)
+            throw new WireSockException("ProbeRequiresTunnel");
+        if (sample is null) throw new WireSockException("TunnelAdapterUnavailable");
+        return await TunnelTelemetry.MeasureTarget(sample, active.Addresses, new IPEndPoint(address, port));
+    }
+
+    public async Task<IReadOnlyList<ServerProbeReading>> ProbeServers()
+    {
+        var profiles = Settings.Profiles.Where(profile => profile.Engine == ProfileEngine.WireGuard).ToArray();
+        return await Task.WhenAll(profiles.Select(async profile =>
+        {
+            string? endpoint = null;
+            try
+            {
+                endpoint = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig)).EndpointHost;
+                if (string.IsNullOrWhiteSpace(endpoint)) throw new FormatException();
+                IPAddress[] addresses = await Dns.GetHostAddressesAsync(endpoint);
+                if (addresses.Length == 0) throw new SocketException((int)SocketError.HostNotFound);
+                var summary = await TunnelTelemetry.MeasureEndpoint(addresses[0]);
+                return new ServerProbeReading(profile.Id, profile.Name, endpoint, summary);
+            }
+            catch (Exception e) when (e is SocketException or WireSockException or ConfigException or
+                CryptographicException or FormatException or PingException)
+            {
+                return new ServerProbeReading(profile.Id, profile.Name, endpoint ?? "", TunnelProbeSummary.From(5, []));
+            }
+        }));
+    }
+
+    public Task WriteNetworkReport(string file) => Execute("ExportNetworkReport", async () =>
+    {
+        var (endpointAddress, endpointProbe) = await ProbeEndpoint(SelectedEndpointHost, attempts: 3, timeoutMilliseconds: 500);
+        string report = NetworkReportFormatter.Format(DateTimeOffset.UtcNow, Status.State.ToString(), TunnelMtu,
+            Selected?.Engine == ProfileEngine.WireGuard ? SelectedTunnelDns.Count : null,
+            endpointAddress is not null, endpointProbe, Latency?.Milliseconds);
+        await File.WriteAllTextAsync(file, report, new UTF8Encoding(false));
+        Notice = "NetworkReportSaved";
+    });
+
     private void SetStatus(TunnelStatus status)
     {
         Status = status;
+        connectionState.Observe(status);
         if (status.Offline && activeTelemetry is not null)
         {
+            CompleteSession();
             activeTelemetry = null;
             FlushTraffic();
         }
+        else if (status.Offline && activeSession is not null) CompleteSession();
+    }
+
+    private void CompleteSession()
+    {
+        if (activeSession is not { } session) return;
+        session.EndedUtc = DateTimeOffset.UtcNow;
+        session.Traffic = activeTelemetry is { HasCounterBaseline: true } active ? active.Measurement.Total : null;
+        Settings.Sessions.Insert(0, session);
+        if (Settings.Sessions.Count > 20) Settings.Sessions.RemoveRange(20, Settings.Sessions.Count - 20);
+        activeSession = null;
+        try { Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("Session history could not be saved");
+        }
+        Changed?.Invoke();
     }
 
     private async Task RecoverTelemetry()

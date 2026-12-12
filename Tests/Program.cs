@@ -34,7 +34,7 @@ using (var forged = JsonDocument.Parse(releaseJson.Replace("https://github.com/"
 Check(GitHubRelease.ReadChecksum($"{new string('b', 64)}  README.md\n{releaseHash}  RouteDesk-Setup.exe", GitHubRelease.SetupAsset) == releaseHash,
     "Find the checksum for the selected asset in the published manifest");
 
-string key = Convert.ToBase64String(Enumerable.Range(1, 32).Select(value => (byte)value).ToArray());
+string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 string config = $"""
     [Interface]
     PrivateKey = {key}
@@ -143,7 +143,7 @@ using (var document = JsonDocument.Parse(includeJson))
         "Generate explicit dual-stack TUN, DNS-leak filters and loop protection");
     Check(rules[0].GetProperty("ip").GetArrayLength() == 2 && rules[1].GetProperty("port").GetInt32() == 53 &&
         rules[1].GetProperty("network").GetString() == "tcp,udp" &&
-        rules[2].GetProperty("ip")[1].GetString() == "fe80::/10",
+        rules[2].GetProperty("ip").EnumerateArray().Any(ip => ip.GetString() == "fe80::/10"),
         "Route loopback, DNS and LAN/IPv6 before app rules");
     Check(process.GetProperty("process").GetArrayLength() == 5 &&
         process.GetProperty("process")[0].GetString() == "C:/Games/آزمایش/client.exe" &&
@@ -186,18 +186,33 @@ try
     var store = new SettingsStore(settingsPath);
     var profile = new Profile { Name = "آزمون", Paths = [.. paths], Mode = SplitMode.Exclude, ProtectedConfig = "ciphertext-fixture",
         MeasuredTraffic = new TrafficAmount(1234, 5678) };
+    var fallbackProfile = new Profile { Name = "Backup profile", ProtectedConfig = "fallback-ciphertext-fixture" };
+    profile.FallbackProfileId = fallbackProfile.Id;
     var xrayProfile = new Profile { Name = "VLESS fixture", Engine = ProfileEngine.Xray, ProtectedConfig = "dpapi-ciphertext-fixture" };
-    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, xrayProfile], KillSwitch = true, AutoConnect = true };
+    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, fallbackProfile, xrayProfile], KillSwitch = true,
+        AutoConnect = true, AutoReconnect = true,
+        GamePreferences = [new GamePreference { Key = "Steam:C:\\Games\\Sample", Name = "Sample", Favorite = true,
+            ProfileId = profile.Id, AutoConnect = true, InstallDirectory = @"C:\Games\Sample", Executables = [@"C:\Games\Sample\game.exe"] }],
+        Sessions = [new TunnelSessionRecord { ProfileName = "Sample profile", EndpointHost = "vpn.example.test",
+            StartedUtc = DateTimeOffset.UnixEpoch, EndedUtc = DateTimeOffset.UnixEpoch.AddMinutes(2),
+            Before = TunnelProbeSummary.From(3, [20, 24, 21]), After = TunnelProbeSummary.From(3, [30, 34, 31]),
+            Traffic = new TrafficAmount(900, 600) }] };
     settings.ManagedProfiles.Add(profile.Id);
     store.Save(settings);
     var reloaded = store.Load();
     Check(reloaded.SelectedId == profile.Id && reloaded.Profiles[0].Name == profile.Name &&
         reloaded.Profiles[0].Paths.SequenceEqual(paths) && reloaded.Profiles[0].Mode == SplitMode.Exclude &&
-        reloaded.KillSwitch && reloaded.AutoConnect && reloaded.ManagedProfiles.Contains(profile.Id), "Reload profile, split rules and settings");
+        reloaded.KillSwitch && reloaded.AutoConnect && reloaded.AutoReconnect && reloaded.ManagedProfiles.Contains(profile.Id) &&
+        reloaded.GamePreferences.Single().AutoConnect && reloaded.GamePreferences.Single().Executables.Single().EndsWith("game.exe") &&
+        reloaded.Profiles[0].FallbackProfileId == fallbackProfile.Id,
+        "Reload profile, split rules, game preferences and reconnect settings");
     Check(!File.ReadAllText(settingsPath).Contains(key), "Settings schema only stores protected config");
     Check(reloaded.Profiles[0].MeasuredTraffic == profile.MeasuredTraffic, "Restore recorded traffic totals");
-    Check(reloaded.Profiles[1].Id == xrayProfile.Id && reloaded.Profiles[1].Engine == ProfileEngine.Xray &&
-        reloaded.Profiles[1].ProtectedConfig == xrayProfile.ProtectedConfig,
+    Check(reloaded.Sessions.Single().Before?.AverageMilliseconds == 21.666666666666668 &&
+        reloaded.Sessions.Single().After?.Successes == 3 && reloaded.Sessions.Single().Traffic == new TrafficAmount(900, 600),
+        "Persist measured before/after session history without tunnel config data");
+    Check(reloaded.Profiles[2].Id == xrayProfile.Id && reloaded.Profiles[2].Engine == ProfileEngine.Xray &&
+        reloaded.Profiles[2].ProtectedConfig == xrayProfile.ProtectedConfig,
         "Persist the Xray engine type and protected profile payload");
     settings.LightTheme = true;
     store.Save(settings);
@@ -212,24 +227,110 @@ try
 finally { Directory.Delete(Path.GetDirectoryName(settingsPath)!, true); }
 
 Check(Cli.ParseStatus("Status: Connected\r\nExternal IP: 203.0.113.8").ExternalIp?.ToString() == "203.0.113.8", "Parse connected status and IP");
+Check(Cli.ParseStatus("Status: Reconnecting").State == TunnelState.Reconnecting, "Parse a reconnecting tunnel status");
+Check(Cli.ParseStatus("Status: Error").State == TunnelState.Error, "Parse an explicit tunnel error status");
 Check(Cli.ParseStatus("NotConnected").Offline, "Distinguish NotConnected");
 Check(Cli.ParseStatus("Not connected\r\n").Offline, "Recognize the spaced offline message documented for newer versions");
 Check(Cli.ParseStatus("Status: Disconnected from home").Offline, "Read an offline state with a profile suffix");
 Check(Cli.ParseStatus("Connected\nDisconnected").State == TunnelState.Unknown, "Reject ambiguous status");
 Check(Cli.ParseStatus("WireSock says that it Connected").State == TunnelState.Unknown, "Reject log line as status");
-var fake = new FakeRunner();
+var fake = new FakeRunner(FakeRunner.PinnedCliHelp, helpExitCode: 1);
 var cli = new Cli("fake-wiresock-connect-cli.exe", fake);
+await cli.InspectHelp();
+Check(cli.Capabilities.CanConnect && cli.Capabilities.CanUseNetworkLock && cli.Capabilities.VirtualAdapter &&
+    !cli.Capabilities.CanUseFallbackConfig, "Read the pinned CLI help even when usage exits nonzero and leave fallback disabled");
 await cli.Import("RouteDesk_test", @"C:\Test Configs\RouteDesk_test.conf");
-Check(fake.Commands[0].SequenceEqual(["import", @"C:\Test Configs\RouteDesk_test.conf"]), "Pass path as one argument");
+Check(fake.Commands[1].SequenceEqual(["import", @"C:\Test Configs\RouteDesk_test.conf"]), "Pass path as one argument");
+string fallbackConfigPath = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "RouteDesk fallback.conf"));
 await cli.Connect("RouteDesk_test", true, true);
 Check(fake.Commands.Any(args => args.SequenceEqual(["connect", "RouteDesk_test", "-exit", "-network-lock", "on", "-lac"])),
-    "Pass documented connect flags and confirm status despite nonzero exit");
+    "Pass only options advertised by the installed version help");
 await cli.Disconnect();
 Check((await cli.Status()).Offline, "Confirm disconnect");
 await cli.Delete("RouteDesk_test");
 Check(!await cli.HasProfile("RouteDesk_test"), "Confirm owned profile deletion");
 await cli.ResetNetworkLock();
 Check(fake.Commands.Last().SequenceEqual(["reset-network-lock"]), "Restore internet command");
+
+string fallbackHelp = FakeRunner.PinnedCliHelp.Replace("[-exit]", "[-exit] [-fallback-config <path>]", StringComparison.Ordinal);
+var fallbackRunner = new FakeRunner(fallbackHelp);
+var fallbackCli = new Cli("fake-cli-with-fallback.exe", fallbackRunner);
+await fallbackCli.InspectHelp();
+await fallbackCli.Connect("RouteDesk_test", networkLock: false, virtualAdapter: false, fallbackConfigPath: fallbackConfigPath);
+Check(fallbackRunner.Commands.Any(args => args.SequenceEqual(["connect", "RouteDesk_test", "-exit",
+        "-network-lock", "off", "-fallback-config", fallbackConfigPath])),
+    "Pass fallback configuration only when its path syntax appears on the connect help line");
+
+const string legacyCliHelp = """
+Usage: wiresock-connect-cli <command>
+list
+connect <profile> [-exit] [-lac]
+disconnect
+status
+import <path>
+delete <profile>
+""";
+var legacyCapabilities = CliCapabilities.Parse(legacyCliHelp);
+Check(legacyCapabilities.CanConnect && !legacyCapabilities.CanUseNetworkLock && !legacyCapabilities.CanUseFallbackConfig,
+    "Keep unadvertised network lock and fallback options disabled");
+var legacyCliRunner = new FakeRunner(legacyCliHelp);
+var legacyCli = new Cli("fake-older-cli.exe", legacyCliRunner);
+await legacyCli.InspectHelp();
+bool rejectedLock = false;
+try { await legacyCli.Connect("RouteDesk_test", true, false); }
+catch (WireSockException e) when (e.Message == "CliHelpUnsupported") { rejectedLock = true; }
+Check(rejectedLock && legacyCliRunner.Commands.Count == 1,
+    "Reject network lock before running any unadvertised command");
+
+var connectionAdapter = new FakeTunnelAdapter();
+var stateMachine = new TunnelConnectionStateMachine();
+var phases = new List<TunnelConnectionPhase>();
+stateMachine.Changed += phases.Add;
+await stateMachine.Connect(connectionAdapter, "RouteDesk_test", networkLock: false, virtualAdapter: true);
+Check(stateMachine.Phase == TunnelConnectionPhase.Connected &&
+    phases.SequenceEqual([TunnelConnectionPhase.Connecting, TunnelConnectionPhase.Connected]),
+    "Confirm connected only after the adapter reports a connected status");
+stateMachine.Observe(new(TunnelState.Connecting));
+Check(stateMachine.Phase == TunnelConnectionPhase.Reconnecting, "Move an active connection into reconnecting");
+stateMachine.Observe(new(TunnelState.Error));
+Check(stateMachine.Phase == TunnelConnectionPhase.Error, "Reflect an adapter-reported error state");
+stateMachine.Observe(new(TunnelState.Connected));
+await stateMachine.Disconnect(connectionAdapter);
+Check(stateMachine.Phase == TunnelConnectionPhase.Disconnected &&
+    phases.TakeLast(2).SequenceEqual([TunnelConnectionPhase.Disconnecting, TunnelConnectionPhase.Disconnected]),
+    "Complete disconnect through the adapter");
+
+var incompleteAdapter = new FakeTunnelAdapter(connectResult: TunnelState.Connecting);
+var failedConnection = new TunnelConnectionStateMachine();
+try { await failedConnection.Connect(incompleteAdapter, "RouteDesk_test", false, true); }
+catch (WireSockException e) when (e.Message == "ConnectFailed") { }
+Check(failedConnection.Phase == TunnelConnectionPhase.Error,
+    "Do not mark a command acknowledgement as connected without a connected status");
+failedConnection.Observe(new(TunnelState.Disconnected));
+Check(failedConnection.Phase == TunnelConnectionPhase.Disconnected, "Recover the state machine after an error");
+
+var probeSummary = TunnelProbeSummary.From(5, [10, 14, 9]);
+Check(probeSummary.Successes == 3 && probeSummary.AverageMilliseconds == 11 &&
+    probeSummary.JitterMilliseconds == 4.5 && probeSummary.FailurePercent == 40,
+    "Summarize real ping samples without inventing failed readings");
+Check(TunnelProbeSummary.From(5, []).AverageMilliseconds is null &&
+    TunnelProbeSummary.From(5, []).FailurePercent == 100,
+    "Keep endpoint metrics unknown when every probe fails");
+string networkReport = NetworkReportFormatter.Format(DateTimeOffset.UnixEpoch, "Connected", 1420, 2,
+    endpointResolved: true, probeSummary, tunnelRoundTripMilliseconds: 12.5);
+Check(networkReport.Contains("Endpoint DNS resolution: Resolved", StringComparison.Ordinal) &&
+    networkReport.Contains("Configured DNS server count: 2", StringComparison.Ordinal) &&
+    !networkReport.Contains("vpn.example.test", StringComparison.Ordinal) &&
+    !networkReport.Contains("203.0.113.8", StringComparison.Ordinal),
+    "Export network measurements without profile names, hostnames or addresses");
+Check(NetworkReportFormatter.Format(DateTimeOffset.UnixEpoch, "Unknown", null, null, false, null, null)
+    .Contains("Configured DNS server count: Unknown", StringComparison.Ordinal),
+    "Keep unavailable report measurements unknown instead of reporting zero");
+
+string runtimeSecret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+string safeLog = SafeActivityLog.Format(runtimeSecret, succeeded: false);
+Check(!safeLog.Contains(runtimeSecret, StringComparison.Ordinal) && safeLog == "Operation Other failed",
+    "Never write unrecognized secret-shaped values into activity logs");
 
 var meter = new TrafficMeasurement();
 Check(meter.Update(new("tun-a", new(1000, 2000), TimeSpan.Zero)).Rate is null,
@@ -352,15 +453,35 @@ static void RejectAny(Func<object> action, params string[] errors)
     throw new InvalidOperationException("Reject an out-of-range VLESS server port");
 }
 
-sealed class FakeRunner : IProcessRunner
+sealed class FakeRunner(string? help = null, int helpExitCode = 0) : IProcessRunner
 {
+    public const string PinnedCliHelp = """
+        wiresock-connect-cli Version 3.8.2.1
+        Usage:
+          list
+            List available profiles
+          connect <profile> [-log-level <error|warning|info|debug|all>] [-lac] [-network-lock <mode>] [-exit]
+            Connect to the specified profile
+            -lac                      enables virtual adapter mode (LAC)
+            -network-lock <mode>      Network lock mode: enabled/on or disabled/off
+            -exit                     application should exit after connection is established
+          disconnect
+          import <file-path>
+          export <profile> <file-path>
+          delete <profile>
+          status
+          reset-network-lock
+        """;
     public List<string[]> Commands { get; } = [];
     private bool imported;
     private bool connected;
+    private readonly string helpText = help ?? PinnedCliHelp;
+    private readonly int HelpExitCode = helpExitCode;
     public Task<CommandResult> Run(string executable, IReadOnlyList<string> args, TimeSpan timeout,
         string? installerForSignature = null)
     {
         Commands.Add([.. args]);
+        if (args.Count == 0) return Task.FromResult(new CommandResult(HelpExitCode, helpText));
         var result = args[0] switch
         {
             "status" => new(0, connected ? "Connection status: Connected" : "Status: Disconnected"),
@@ -373,5 +494,21 @@ sealed class FakeRunner : IProcessRunner
             _ => new(1, "Unsupported command")
         };
         return Task.FromResult(result);
+    }
+}
+
+sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected) : ITunnelAdapter
+{
+    private TunnelStatus status = new(TunnelState.Disconnected);
+    public Task<TunnelStatus> Status() => Task.FromResult(status);
+    public Task Connect(string name, bool networkLock, bool virtualAdapter, string? fallbackConfigPath = null)
+    {
+        status = new(connectResult);
+        return Task.CompletedTask;
+    }
+    public Task Disconnect()
+    {
+        status = new(TunnelState.Disconnected);
+        return Task.CompletedTask;
     }
 }

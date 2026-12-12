@@ -13,10 +13,34 @@ public sealed class Profile
     // WireGuard is zero so profiles serialized before engine selection remain compatible.
     public ProfileEngine Engine { get; set; }
     public string ProtectedConfig { get; set; } = "";
+    public Guid? FallbackProfileId { get; set; }
     public List<string> Paths { get; set; } = [];
     public SplitMode Mode { get; set; }
     public TrafficAmount MeasuredTraffic { get; set; }
     public string WireSockName => $"RouteDesk_{Id:N}";
+}
+
+public sealed class GamePreference
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool Favorite { get; set; }
+    public Guid? ProfileId { get; set; }
+    public bool AutoConnect { get; set; }
+    public string InstallDirectory { get; set; } = "";
+    public List<string> Executables { get; set; } = [];
+}
+
+public sealed class TunnelSessionRecord
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string ProfileName { get; set; } = "";
+    public string EndpointHost { get; set; } = "";
+    public DateTimeOffset StartedUtc { get; set; }
+    public DateTimeOffset EndedUtc { get; set; }
+    public TrafficAmount? Traffic { get; set; }
+    public TunnelProbeSummary? Before { get; set; }
+    public TunnelProbeSummary? After { get; set; }
 }
 
 public sealed class Settings
@@ -24,12 +48,15 @@ public sealed class Settings
     public string Language { get; set; } = "fa";
     public bool LightTheme { get; set; }
     public bool AutoConnect { get; set; }
+    public bool AutoReconnect { get; set; }
     public bool StartWithWindows { get; set; }
     public bool KillSwitch { get; set; }
     public bool VirtualAdapter { get; set; } = true;
     public Guid? SelectedId { get; set; }
     public Guid? PendingUpdateProfileId { get; set; }
     public List<Profile> Profiles { get; set; } = [];
+    public List<GamePreference> GamePreferences { get; set; } = [];
+    public List<TunnelSessionRecord> Sessions { get; set; } = [];
     public HashSet<Guid> ManagedProfiles { get; set; } = [];
 }
 
