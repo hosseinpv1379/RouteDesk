@@ -111,7 +111,7 @@ try {
         }
         if ($OfflineInstaller) {
             foreach ($architecture in $architectures) {
-                $name = "RouteDesk-Offline-Setup-$architecture.exe"
+                $name = "RouteDesk-$architecture.exe"
                 & $InnoSetupCompiler @compilerArgs "/DOfflinePayloadDir=$prerequisites" "/DTargetArchitecture=$architecture" $script
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $staging $name) -PathType Leaf)) {
                     throw "RouteDesk offline installer compilation failed for $architecture."

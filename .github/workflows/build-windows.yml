@@ -92,7 +92,8 @@ jobs:
           name: RouteDesk-windows
           path: |
             product/RouteDesk-Setup.exe
-            product/RouteDesk-Offline-Setup-*.exe
+            product/RouteDesk-x??.exe
+            product/RouteDesk-arm??.exe
             product/RouteDesk-Installed-x64.exe
             product/RouteDesk-Prerequisites-x64.exe
             product/RouteDesk-win-x64.exe
@@ -170,22 +171,24 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         working-directory: release-files
         run: |
-          files=(
-            RouteDesk-Setup.exe
-            RouteDesk-Offline-Setup-x64.exe RouteDesk-Offline-Setup-arm64.exe RouteDesk-Offline-Setup-x86.exe
-            RouteDesk-win-x64.exe RouteDesk-win-arm64.exe RouteDesk-win-x86.exe
-            SHA256SUMS.txt LICENSE.txt ThirdPartyNotices.zip
-          )
+          # Only the offline installers are published; the checksum manifest is narrowed to them.
+          files=(RouteDesk-x64.exe RouteDesk-arm64.exe RouteDesk-x86.exe)
           sha256sum --strict --check SHA256SUMS.txt
+          grep -E '^[0-9a-f]{64}  RouteDesk-(x64|arm64|x86)\.exe$' SHA256SUMS.txt > release-sums.txt
+          (( $(wc -l < release-sums.txt) == ${#files[@]} ))
+          mv release-sums.txt SHA256SUMS.txt
+          files+=(SHA256SUMS.txt)
           if ! release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null); then
             cat > release-notes.md <<'EOF'
           ## نصب RouteDesk روی ویندوز
 
-          - **نصب عادی** — `RouteDesk-Setup.exe` معماری ویندوز را انتخاب می‌کند و ‎.NET Desktop Runtime را در صورت نیاز از مایکروسافت دانلود می‌کند.
-          - **نصب آفلاین** — فایل `RouteDesk-Offline-Setup-x64.exe`، `RouteDesk-Offline-Setup-arm64.exe` یا `RouteDesk-Offline-Setup-x86.exe` را بر اساس معماری ویندوز انتخاب کنید. هر بسته پیش‌نیازهای همان معماری را همراه دارد.
-          - **نسخهٔ قابل‌حمل** — فایل‌های `RouteDesk-win-*.exe` همراه Runtime خود اجرا می‌شوند.
+          فایل نصب آفلاین متناسب با معماری ویندوز را دانلود و اجرا کنید. هر فایل ‎.NET Desktop Runtime و WireSock همان معماری را همراه دارد.
 
-          چک‌سام فایل‌های اجرایی در `SHA256SUMS.txt` آمده است. نصب آفلاین روی ویندوز x64 بدون Desktop Runtime و با شبکهٔ قطع‌شده آزمایش شده است.
+          - `RouteDesk-x64.exe` — ویندوز ۶۴ بیتی Intel یا AMD
+          - `RouteDesk-arm64.exe` — ویندوز ARM64
+          - `RouteDesk-x86.exe` — ویندوز ۳۲ بیتی
+
+          چک‌سام فایل‌ها در `SHA256SUMS.txt` آمده است.
           EOF
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "RouteDesk $RELEASE_TAG" --notes-file release-notes.md

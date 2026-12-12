@@ -29,7 +29,7 @@ ArchitecturesAllowed=x86os
   #else
     #error Invalid offline installer architecture
   #endif
-OutputBaseFilename=RouteDesk-Offline-Setup-{#TargetArchitecture}
+OutputBaseFilename=RouteDesk-{#TargetArchitecture}
 LicenseFile={#OfflinePayloadDir}\Offline-Licenses.txt
 #else
 ArchitecturesAllowed=x86compatible or arm64

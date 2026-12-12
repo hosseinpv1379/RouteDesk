@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$offline = Join-Path $Product 'RouteDesk-Offline-Setup-x64.exe'
+$offline = Join-Path $Product 'RouteDesk-x64.exe'
 $setupHelper = Join-Path $Product 'RouteDesk-Prerequisites-x64.exe'
 $installedPayload = Join-Path $Product 'RouteDesk-Installed-x64.exe'
 $helperPrefix = ''

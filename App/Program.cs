@@ -15,17 +15,6 @@ internal static class Program
         if (args is ["--offline-setup", var operation, var architecture])
             return OfflineInstallation.Run(operation, architecture).GetAwaiter().GetResult();
 
-        if (args is [UpdateInstallation.PortableArgument, ..])
-        {
-            try { UpdateInstallation.ApplyPortable(args); }
-            catch (Exception)
-            {
-                MessageBox.Show("Could not replace the portable RouteDesk executable.\nبه‌روزرسانی نسخهٔ قابل‌حمل انجام نشد.",
-                    "RouteDesk", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
-            return 0;
-        }
-
         using var mutex = new Mutex(true, "Local\\RouteDesk.Desktop", out bool firstInstance);
         if (!firstInstance)
         {

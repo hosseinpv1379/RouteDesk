@@ -12,7 +12,7 @@ public static class GitHubRelease
     private const string Repository = "hosseinpv1379/RouteDesk";
     public const string ReleasesPage = "https://github.com/" + Repository + "/releases";
     public const string LatestApi = "https://api.github.com/repos/" + Repository + "/releases/latest";
-    public const string SetupAsset = "RouteDesk-Setup.exe";
+    public static string InstallerAsset(string architecture) => $"RouteDesk-{architecture}.exe";
     private const long MaxPackageSize = 512 * 1024 * 1024;
 
     public static UpdatePackage? FindUpdate(JsonElement release, Version current, string assetName)
