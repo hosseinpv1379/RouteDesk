@@ -52,6 +52,8 @@ public sealed class Settings
     public bool StartWithWindows { get; set; }
     public bool KillSwitch { get; set; }
     public bool VirtualAdapter { get; set; } = true;
+    // Set once the user confirms the known Xray Windows UDP routing issue (XTLS/Xray-core#7533) before the first Xray connect.
+    public bool XrayUdpRiskAccepted { get; set; }
     public Guid? SelectedId { get; set; }
     public Guid? PendingUpdateProfileId { get; set; }
     public List<Profile> Profiles { get; set; } = [];

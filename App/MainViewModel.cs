@@ -32,6 +32,7 @@ internal sealed partial class MainViewModel
     private Guid? gameManagedProfileId;
     private bool gameConnectSuppressed;
     private TunnelSessionRecord? activeSession;
+    private XrayTunnel? xray;
     private long operationVersion;
 
     public MainViewModel(string dataDirectory)
@@ -80,7 +81,16 @@ internal sealed partial class MainViewModel
         UnsupportedFallbackSaved ? "FallbackUnsupported" :
         Selected?.FallbackProfileId is Guid fallbackId && !Settings.Profiles.Any(profile =>
             profile.Id == fallbackId && profile.Engine == ProfileEngine.WireGuard) ? "FallbackProfileMissing" : null;
-    public bool SelectedEngineReady => Selected?.Engine == ProfileEngine.WireGuard && Ready && ConnectionBlockReason is null;
+    public bool SelectedEngineReady => Selected?.Engine switch
+    {
+        ProfileEngine.WireGuard => Ready && ConnectionBlockReason is null,
+        ProfileEngine.Xray => XrayReady,
+        _ => false
+    };
+    public bool XrayReady => XrayArchitectureSupported && XrayTunnel.Installed;
+    public bool XrayActive => xray is not null;
+    /// <summary>A disconnect is possible when either engine reports an active tunnel.</summary>
+    public bool CanControlTunnel => Ready || XrayActive;
     public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
         RuntimeInformation.OSArchitecture == Architecture.X64 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
     public bool Busy { get; private set; }
@@ -107,6 +117,25 @@ internal sealed partial class MainViewModel
     private Task Detect() => Detect(waitForService: false);
 
     private async Task Detect(bool waitForService)
+    {
+        await DetectWireSock(waitForService);
+        // An Xray session owns the status while it runs; WireSock reports its own tunnel only.
+        if (xray is not null) await ObserveXray();
+    }
+
+    private async Task ObserveXray()
+    {
+        if (xray is null) return;
+        var status = await xray.Status();
+        if (status.Offline)
+        {
+            xray.Dispose();
+            xray = null;
+        }
+        SetStatus(status);
+    }
+
+    private async Task DetectWireSock(bool waitForService)
     {
         SetStatus(new(TunnelState.Unknown));
         cliHelpInspected = false;
@@ -154,11 +183,25 @@ internal sealed partial class MainViewModel
 
     public async Task Poll()
     {
-        if (Busy || polling || cli is null) return;
+        if (Busy || polling || (cli is null && xray is null)) return;
         polling = true;
         long version = operationVersion;
         try
         {
+            if (xray is not null)
+            {
+                bool wasConnected = Status.State == TunnelState.Connected;
+                await ObserveXray();
+                if (wasConnected && Status.Offline && !Busy && version == operationVersion)
+                {
+                    // Reconnecting would need another administrator prompt, so an Xray drop is reported instead.
+                    Notice = "XrayStopped";
+                    IsError = true;
+                    Changed?.Invoke();
+                }
+                return;
+            }
+            if (cli is null) return;
             var status = await cli.Status();
             if (!Busy && version == operationVersion && status != Status)
             {
@@ -231,6 +274,13 @@ internal sealed partial class MainViewModel
 
     public Task Disconnect() => Execute("Disconnect", async () =>
     {
+        if (xray is { } tunnel)
+        {
+            try { await connectionState.Disconnect(tunnel); }
+            finally { await ObserveXray(); }
+            Notice = "Disconnected";
+            return;
+        }
         var client = RequireCli();
         if (gameManagedProfileId is not null) gameConnectSuppressed = true;
         await connectionState.Disconnect(client);
@@ -250,7 +300,12 @@ internal sealed partial class MainViewModel
 
     private async Task ConnectCore(Profile profile)
     {
-        if (profile.Engine == ProfileEngine.Xray) throw new ConfigException("XrayTunnelBlocked");
+        if (profile.Engine == ProfileEngine.Xray)
+        {
+            await ConnectXray(profile);
+            return;
+        }
+        if (xray is not null) throw new WireSockException("CheckOrDisconnect");
         EnsureConnectCapabilities(profile);
         var client = RequireCli();
         var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
@@ -315,6 +370,33 @@ internal sealed partial class MainViewModel
                 After = afterProbe
             };
         }
+        Notice = "Connected";
+    }
+
+    public Task AcceptXrayUdpRisk() => Execute("AcceptXrayRisk", () =>
+    {
+        Settings.XrayUdpRiskAccepted = true;
+        Save();
+    });
+
+    private async Task ConnectXray(Profile profile)
+    {
+        if (!XrayArchitectureSupported) throw new ConfigException("UnsupportedXrayArchitecture");
+        if (!XrayTunnel.Installed) throw new WireSockException("XrayMissing");
+        if (!Settings.XrayUdpRiskAccepted) throw new ConfigException("XrayRiskNotAccepted");
+        if (xray is not null) throw new WireSockException("CheckOrDisconnect");
+        if (cli is not null && !(await cli.Status()).Offline) throw new WireSockException("CheckOrDisconnect");
+
+        var link = JsonSerializer.Deserialize<XrayLinkConfig>(Unprotect(profile.ProtectedConfig))
+            ?? throw new ConfigException("BadVlessLink");
+        var adapterId = Guid.NewGuid();
+        var config = XrayConfigBuilder.Build(link, profile.Mode, profile.Paths, adapterId, Directory.Exists);
+        var tunnel = new XrayTunnel(config, adapterId, dataDirectory);
+        xray = tunnel;
+        try { await connectionState.Connect(tunnel, profile.WireSockName, networkLock: false, virtualAdapter: true); }
+        finally { await ObserveXray(); }
+        if (Status.State == TunnelState.Connected)
+            activeSession = new TunnelSessionRecord { ProfileName = profile.Name, StartedUtc = DateTimeOffset.UtcNow };
         Notice = "Connected";
     }
 

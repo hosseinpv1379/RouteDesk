@@ -50,6 +50,7 @@ public static class XrayProcessPath
 
 public static class XrayConfigBuilder
 {
+    public const int IdleSeconds = 60;
     private static readonly string[] LoopbackAddresses = ["127.0.0.0/8", "::1/128"];
     private static readonly string[] LanAddresses =
     [
@@ -126,6 +127,12 @@ public static class XrayConfigBuilder
         var config = new JsonObject
         {
             ["log"] = new JsonObject { ["loglevel"] = "warning", ["access"] = "none" },
+            // A short idle limit ends UDP flows sooner, which narrows the window of XTLS/Xray-core#7533 where a reused
+            // source port inherits an earlier flow's route. It does not remove that issue.
+            ["policy"] = new JsonObject
+            {
+                ["levels"] = new JsonObject { ["0"] = new JsonObject { ["connIdle"] = IdleSeconds } }
+            },
             ["inbounds"] = JsonArrayOf(
                 new JsonObject
                 {

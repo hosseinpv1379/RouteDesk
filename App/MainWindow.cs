@@ -350,7 +350,7 @@ internal sealed partial class MainWindow : Window
             !vm.SelectedEngineReady && vm.ConnectionBlockReason is { } blockReason)
             Paragraph(controls, L(blockReason));
         if (vm.Selected?.Engine == ProfileEngine.Xray)
-            Paragraph(controls, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
+            Paragraph(controls, L(XrayNoteKey));
 
         diagram = new TunnelDiagram(theme) { MinHeight = 140, IsHitTestVisible = false,
             FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(9, 0, 0, 0) };
@@ -500,8 +500,23 @@ internal sealed partial class MainWindow : Window
         "ChooseProfile" => Navigate("Profiles"),
         "ChooseRoutes" => Navigate("Routes"),
         "Disconnect" => Act(vm.Disconnect),
-        _ => Act(vm.Connect)
+        _ => ConnectWithConsent()
     };
+
+    private string XrayNoteKey => !vm.XrayArchitectureSupported ? "UnsupportedXrayArchitecture" :
+        !vm.XrayReady ? "XrayMissing" : "XrayUdpNote";
+
+    // The first Xray connection needs the user's informed consent to the known UDP routing issue.
+    private async Task ConnectWithConsent()
+    {
+        if (vm.Selected?.Engine == ProfileEngine.Xray && !vm.Settings.XrayUdpRiskAccepted)
+        {
+            if (!Confirm("XrayUdpRisk")) return;
+            await Act(vm.AcceptXrayUdpRisk, rebuild: false);
+            if (!vm.Settings.XrayUdpRiskAccepted) return;
+        }
+        await Act(vm.Connect);
+    }
 
     private void Profiles()
     {
@@ -645,7 +660,7 @@ internal sealed partial class MainWindow : Window
                 Paragraph(card, L("UnsupportedXrayArchitecture"));
                 return;
             }
-            Paragraph(card, L("XrayTunnelBlocked"));
+            Paragraph(card, L(XrayNoteKey));
         }
         Heading(card, "RoutingMode");
         card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)profile.Mode,
@@ -947,7 +962,7 @@ internal sealed partial class MainWindow : Window
             }
         }
         else
-            Paragraph(network, L(vm.XrayArchitectureSupported ? "XrayTunnelBlocked" : "UnsupportedXrayArchitecture"));
+            Paragraph(network, L(XrayNoteKey));
         var restore = MakeButton("Restore", () => Act(vm.Restore));
         restore.IsEnabled = vm.SupportsNetworkLockRestore;
         network.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)), restore));
@@ -1002,7 +1017,7 @@ internal sealed partial class MainWindow : Window
         tray.ContextMenuStrip?.Dispose();
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add(L("Open"), null, (_, _) => Reveal());
-        trayConnect = new Forms.ToolStripMenuItem(L("Connect"), null, async (_, _) => await Act(vm.Connect));
+        trayConnect = new Forms.ToolStripMenuItem(L("Connect"), null, async (_, _) => await ConnectWithConsent());
         trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
         menu.Items.Add(trayConnect);
         menu.Items.Add(trayDisconnect);
@@ -1043,7 +1058,7 @@ internal sealed partial class MainWindow : Window
             external.ToolTip = vm.Status.ExternalIp?.ToString();
         }
         bool canConnect = !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
-        bool canDisconnect = !vm.Busy && vm.Ready && !vm.Status.Offline;
+        bool canDisconnect = !vm.Busy && vm.CanControlTunnel && !vm.Status.Offline;
         if (connectionAction is not null)
         {
             string action = PrimaryKey;

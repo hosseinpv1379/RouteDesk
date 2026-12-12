@@ -67,6 +67,36 @@ foreach ($key in @('wireSock', 'desktopRuntime')) {
     }
 }
 
+# Xray-core and Wintun run Xray split tunneling; RouteDesk supports that engine only on Windows x64.
+if ('x64' -in $Architecture) {
+    $xray = $manifest.xray
+    $zip = Join-Path $Destination 'Xray-windows-64.zip'
+    if ($Cache) { Copy-Item -LiteralPath (Join-Path $Cache 'Xray-windows-64.zip') -Destination $zip }
+    else { Invoke-WebRequest -Uri $xray.url -OutFile $zip }
+    if ((Get-Item -LiteralPath $zip).Length -ne $xray.bytes -or
+        (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $xray.sha256) {
+        throw "Unexpected size or SHA-256 for $zip."
+    }
+    $xrayFolder = Join-Path $Destination 'xray-x64'
+    $null = New-Item -ItemType Directory -Force -Path $xrayFolder
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($name in @('xray.exe', 'wintun.dll', 'LICENSE', 'LICENSE-Wintun')) {
+            $entry = $archive.GetEntry($name)
+            if (-not $entry) { throw "Xray archive is missing $name." }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $xrayFolder $name), $true)
+        }
+    }
+    finally { $archive.Dispose() }
+    Remove-Item -LiteralPath $zip
+    foreach ($file in $xray.files.Keys) {
+        if ((Get-FileHash -LiteralPath (Join-Path $xrayFolder $file) -Algorithm SHA256).Hash -ine $xray.files[$file]) {
+            throw "Unexpected SHA-256 for $file in the Xray archive."
+        }
+    }
+}
+
 $wireSockTerms = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'WireSock-EULA.txt')
 $dotNetTerms = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'DotNet-Library-License.txt')
 $wireSockTerms, $dotNetTerms | Set-Content -LiteralPath (Join-Path $Destination 'Offline-Licenses.txt') -Encoding utf8BOM

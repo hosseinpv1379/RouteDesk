@@ -52,6 +52,9 @@ Source: "{#OfflinePayloadDir}\WireSock-{#TargetArchitecture}.exe"; Flags: dontco
 Source: "{#OfflinePayloadDir}\DesktopRuntime-{#TargetArchitecture}.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\RouteDesk-Installed-{#TargetArchitecture}.exe"; DestDir: "{app}"; DestName: "RouteDesk.exe"; Flags: ignoreversion
 Source: "WireSock-EULA.txt"; DestDir: "{app}\ThirdPartyNotices"
+  #if TargetArchitecture == "x64"
+Source: "{#OfflinePayloadDir}\xray-x64\*"; DestDir: "{app}\xray"; Flags: ignoreversion
+  #endif
 #else
 Source: "{#PayloadDir}\RouteDesk-Prerequisites-x64.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\RouteDesk-Prerequisites-arm64.exe"; Flags: dontcopy

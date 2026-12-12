@@ -117,6 +117,8 @@ internal sealed partial class MainViewModel
         IProgress<AppUpdateProgress> progress, CancellationToken token)
     {
         if (via?.Engine == ProfileEngine.Xray) throw new WireSockException("XrayUpdateRouteUnsupported");
+        // The installer replaces the running xray.exe, so an Xray session must end first.
+        if (xray is not null) throw new WireSockException("XrayDisconnectBeforeUpdate");
         var client = via is null ? cli : RequireCli();
         if (client is null)
         {

@@ -17,7 +17,17 @@ internal sealed record ProductRelease(string Version, Dictionary<string, Package
     }
 }
 
-internal sealed record InstallerReleases(ProductRelease WireSock, ProductRelease DesktopRuntime, string MinimumDesktopRuntime)
+internal sealed record XrayRelease(string Version, string Sha256, int Bytes, Dictionary<string, string> Files);
+
+/// <summary>The pinned Xray-core build bundled with the x64 installer, and the SHA-256 of each file RouteDesk runs.</summary>
+public static class XrayPayload
+{
+    public static string Version => InstallerReleases.Pinned.Xray.Version;
+    public static IReadOnlyDictionary<string, string> Files => InstallerReleases.Pinned.Xray.Files;
+}
+
+internal sealed record InstallerReleases(ProductRelease WireSock, ProductRelease DesktopRuntime, string MinimumDesktopRuntime,
+    XrayRelease Xray)
 {
     public static InstallerReleases Pinned { get; } = Load();
 

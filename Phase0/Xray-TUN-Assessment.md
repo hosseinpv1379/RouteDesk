@@ -1,6 +1,8 @@
 # Xray TUN assessment for RouteDesk
 
-Status: **do not enable Xray connections or publish an Xray-enabled build yet**.
+Status (2026-12-12): **Xray connections are enabled as an opt-in.** Issue #7533 below is still open upstream. RouteDesk now bundles the pinned Xray-core 26.11.9 and Wintun in the x64 offline installer, runs Xray in an elevated host process, shows the UDP/DNS risk and requires the user's consent before the first Xray connection, and sets `policy.levels.0.connIdle` to 60 seconds to narrow (not close) the flow-reuse window. The Windows network validation listed at the end of this document has still not been performed.
+
+Original status: do not enable Xray connections or publish an Xray-enabled build yet.
 
 ## Source review and pinned candidate
 

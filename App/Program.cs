@@ -15,6 +15,12 @@ internal static class Program
         if (args is ["--offline-setup", var operation, var architecture])
             return OfflineInstallation.Run(operation, architecture).GetAwaiter().GetResult();
 
+        if (args is [XrayTunnel.HostArgument, var config, var parent, var stop])
+        {
+            try { return XrayHost.Run(config, parent, stop); }
+            catch (Exception) { return 1; }
+        }
+
         using var mutex = new Mutex(true, "Local\\RouteDesk.Desktop", out bool firstInstance);
         if (!firstInstance)
         {

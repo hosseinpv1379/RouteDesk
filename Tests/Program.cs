@@ -189,7 +189,14 @@ using (var document = JsonDocument.Parse(includeJson))
     Check(root.GetProperty("outbounds")[2].GetProperty("streamSettings").GetProperty("sockopt")
         .GetProperty("dialerProxy").GetString() == "proxy",
         "Send system DNS through the configured proxy outbound");
+    Check(root.GetProperty("policy").GetProperty("levels").GetProperty("0").GetProperty("connIdle").GetInt32() ==
+        XrayConfigBuilder.IdleSeconds && XrayConfigBuilder.IdleSeconds <= 60,
+        "End idle Xray flows early to narrow the UDP flow reuse window");
 }
+Check(XrayPayload.Version == "26.11.9" && XrayPayload.Files.Count == 2 &&
+    XrayPayload.Files.ContainsKey("xray.exe") && XrayPayload.Files.ContainsKey("wintun.dll") &&
+    XrayPayload.Files.Values.All(hash => hash.Length == 64 && hash.All(char.IsAsciiHexDigit)),
+    "Pin the bundled Xray-core and Wintun binaries by SHA-256");
 string excludeJson = XrayConfigBuilder.Build(tlsNode, SplitMode.Exclude, [], Guid.NewGuid());
 using (var document = JsonDocument.Parse(excludeJson))
 {
