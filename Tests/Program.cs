@@ -34,6 +34,37 @@ using (var forged = JsonDocument.Parse(releaseJson.Replace("https://github.com/"
 Check(GitHubRelease.ReadChecksum($"{new string('b', 64)}  README.md\n{releaseHash}  RouteDesk-x64.exe", GitHubRelease.InstallerAsset("x64")) == releaseHash,
     "Find the checksum for the selected asset in the published manifest");
 
+Check(AppCatalog.Match("War Thunder") is { Name: "War Thunder", Category: AppCategory.Game } &&
+    AppCatalog.Match("Telegram Desktop version 5.9") is { Category: AppCategory.Social } &&
+    AppCatalog.Match("Cursor (User)") is { Category: AppCategory.AI } && AppCatalog.Match("Notepad++") is null &&
+    AppCatalog.Match("Discord PTB") is { Name: "Discord PTB" },
+    "Recognize games, social apps and AI apps by their Windows install names");
+Check(AppCatalog.IsGamePublisher("Gaijin Network Ltd", "Some Gaijin Game") &&
+    !AppCatalog.IsGamePublisher("Riot Games, Inc", "Riot Vanguard") &&
+    !AppCatalog.IsGamePublisher("Microsoft Corporation", "Microsoft Edge"),
+    "Treat entries from game publishers as games, but not their anti-cheat or runtime packages");
+Check(AppCatalog.FolderFromUninstallEntry(@"""D:\Games\WarThunder\""", null, null) == @"D:\Games\WarThunder" &&
+    AppCatalog.FolderFromUninstallEntry(null, @"C:\Users\u\AppData\Local\Discord\app.ico", null) == @"C:\Users\u\AppData\Local\Discord" &&
+    AppCatalog.FolderFromUninstallEntry(null, @"""C:\Users\u\AppData\Local\slack\app-4.41.0\slack.exe"",0", null) ==
+        @"C:\Users\u\AppData\Local\slack" &&
+    AppCatalog.FolderFromUninstallEntry(null, null, @"""C:\Games\Tool\uninst.exe"" /S") == @"C:\Games\Tool" &&
+    AppCatalog.FolderFromUninstallEntry(null, null, "MsiExec.exe /X{1234}") is null,
+    "Find the whole install folder from install location, icon or uninstaller, above Squirrel version folders");
+string[] sharedRoots = [@"C:\Program Files", @"C:\Users\u\AppData\Local"];
+string[] forbiddenTrees = [@"C:\Windows"];
+Check(AppCatalog.IsTooBroad(@"D:\", sharedRoots, forbiddenTrees) &&
+    AppCatalog.IsTooBroad(@"C:\Program Files", sharedRoots, forbiddenTrees) &&
+    AppCatalog.IsTooBroad(@"C:\Users", sharedRoots, forbiddenTrees) &&
+    AppCatalog.IsTooBroad(@"C:\Windows\Installer\{X}", sharedRoots, forbiddenTrees) &&
+    !AppCatalog.IsTooBroad(@"C:\Program Files\Genshin Impact", sharedRoots, forbiddenTrees) &&
+    !AppCatalog.IsTooBroad(@"C:\Users\u\AppData\Local\WarThunder", sharedRoots, forbiddenTrees),
+    "Refuse to route drive roots, shared system folders or the Windows folder");
+Check(AppCatalog.IsCovered(@"D:\Games\WarThunder", [@"d:\games\warthunder\"]) &&
+    AppCatalog.IsCovered(@"D:\Games\WarThunder\win64", [@"D:\Games\WarThunder"]) &&
+    !AppCatalog.IsCovered(@"D:\Games\WarThunder2", [@"D:\Games\WarThunder"]) &&
+    !AppCatalog.IsCovered(@"D:\Games\WarThunder", [@"D:\Games\WarThunder\launcher.exe"]),
+    "Recognize folders that are already routed");
+
 string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 string config = $"""
     [Interface]

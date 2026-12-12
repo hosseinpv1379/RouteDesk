@@ -653,8 +653,8 @@ internal sealed partial class MainWindow : Window
         Paragraph(card, L(profile.Mode == SplitMode.Include ? "Include" : "Exclude"));
         var routes = Card();
         Heading(routes, "Count");
-        routes.Children.Add(Row(MakeButton("AddApp", PickApps, true), MakeButton("AddFolder", PickFolder),
-            MakeButton("Running", PickRunning)));
+        routes.Children.Add(Row(MakeButton("ScanSystem", PickDetected, true), MakeButton("AddApp", PickApps),
+            MakeButton("AddFolder", PickFolder), MakeButton("Running", PickRunning)));
         Paragraph(routes, L("Drop"));
         var list = MakeList(profile.Paths, 170);
         AutomationProperties.SetName(list, L("Count"));
