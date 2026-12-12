@@ -17,7 +17,8 @@ public sealed record CatalogApp(string Name, AppCategory Category, string Displa
     public bool MatchesDisplayName(string displayName) => Pattern.IsMatch(displayName.Trim());
 }
 
-public sealed record DetectedApp(string Name, AppCategory Category, string Folder, string Source)
+// Icon is a file whose icon represents the program (its main .exe or the .ico from its install record), when known.
+public sealed record DetectedApp(string Name, AppCategory Category, string Folder, string Source, string? Icon = null)
 {
     public string Key => AppCatalog.FolderKey(Folder);
 }
@@ -150,6 +151,10 @@ public static class AppCatalog
         }
         return null;
     }
+
+    /// <summary>The icon file named by an install record's DisplayIcon value, such as "C:\App\app.exe",0.</summary>
+    public static string? IconFile(string? displayIcon) =>
+        FileFromCommand(displayIcon) is { } file && IsAbsolute(file) ? file : null;
 
     // Squirrel installers (Discord, Slack, Claude…) keep each version in app-x.y.z beside Update.exe; route the parent.
     private static string Squirrel(string folder)

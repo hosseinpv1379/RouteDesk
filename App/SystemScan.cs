@@ -39,13 +39,13 @@ internal static class SystemScan
         }
 
         foreach (var game in Safe<InstalledGame>(InstalledGames.Discover))
-            Add(new(game.Name, AppCategory.Game, game.InstallDirectory, game.Platform));
+            Add(new(game.Name, AppCategory.Game, game.InstallDirectory, game.Platform, game.Executables.FirstOrDefault()));
 
         foreach (var entry in Safe<UninstallEntry>(UninstallEntries))
         {
             var known = AppCatalog.Match(entry.Name);
             if (known is null && !AppCatalog.IsGamePublisher(entry.Publisher, entry.Name)) continue;
-            Add(new(known?.Name ?? entry.Name, known?.Category ?? AppCategory.Game, entry.Folder, "Windows"));
+            Add(new(known?.Name ?? entry.Name, known?.Category ?? AppCategory.Game, entry.Folder, "Windows", entry.Icon));
         }
 
         var roots = Roots();
@@ -53,13 +53,13 @@ internal static class SystemScan
         {
             foreach (string folder in app.Folders.SelectMany(hint => Expand(hint, roots)))
             {
-                if (!Confirms(folder, app.Executables)) continue;
-                Add(new(app.Name, app.Category, folder, "Folder"));
+                if (FindExecutable(folder, app.Executables) is not { } executable) continue;
+                Add(new(app.Name, app.Category, folder, "Folder", executable));
                 break;
             }
         }
 
-        return found.Values.OrderBy(app => app.Category).ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        return found.Values.Select(WithIcon).OrderBy(app => app.Category).ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
     private static T[] Safe<T>(Func<IEnumerable<T>> read)
@@ -68,7 +68,29 @@ internal static class SystemScan
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException) { return []; }
     }
 
-    private sealed record UninstallEntry(string Name, string? Publisher, string Folder);
+    private sealed record UninstallEntry(string Name, string? Publisher, string Folder, string? Icon);
+
+    // Keeps a usable icon file, else finds the program's main executable so the list can show its logo.
+    private static DetectedApp WithIcon(DetectedApp app)
+    {
+        if (app.Icon is { } icon && File.Exists(icon) &&
+            !Path.GetFileName(icon).StartsWith("unins", StringComparison.OrdinalIgnoreCase)) return app;
+        var known = AppCatalog.Known.FirstOrDefault(item => item.Name.Equals(app.Name, StringComparison.OrdinalIgnoreCase));
+        string? executable = known is { Executables.Length: > 0 } ? FindExecutable(app.Folder, known.Executables) : null;
+        if (executable is null)
+        {
+            try
+            {
+                executable = Directory.EnumerateFiles(app.Folder, "*.exe", SearchOption.TopDirectoryOnly)
+                    .Where(file => !Path.GetFileName(file).StartsWith("unins", StringComparison.OrdinalIgnoreCase) &&
+                        !Path.GetFileName(file).Contains("crash", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(file => Path.GetFileName(file).Contains("update", StringComparison.OrdinalIgnoreCase))
+                    .FirstOrDefault() ?? FindExecutable(app.Folder, []);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException) { }
+        }
+        return app with { Icon = executable };
+    }
 
     private static IEnumerable<UninstallEntry> UninstallEntries()
     {
@@ -88,7 +110,8 @@ internal static class SystemScan
                         key.GetValue("SystemComponent") is int and 1) continue;
                     string? folder = AppCatalog.FolderFromUninstallEntry(Value(key, "InstallLocation"), Value(key, "DisplayIcon"),
                         Value(key, "UninstallString"));
-                    if (folder is not null) entry = new(display.Trim(), Value(key, "Publisher"), folder);
+                    if (folder is not null)
+                        entry = new(display.Trim(), Value(key, "Publisher"), folder, AppCatalog.IconFile(Value(key, "DisplayIcon")));
                 }
                 catch (Exception e) when (e is SecurityException or UnauthorizedAccessException or IOException) { }
                 if (entry is not null) yield return entry;
@@ -139,16 +162,18 @@ internal static class SystemScan
         }
     }
 
-    private static bool Confirms(string folder, string[] executables)
+    /// <summary>The first of <paramref name="executables"/> inside the folder, or any .exe when none are named.</summary>
+    private static string? FindExecutable(string folder, string[] executables)
     {
-        if (!Directory.Exists(folder)) return false;
+        if (!Directory.Exists(folder)) return null;
         try
         {
             return executables.Length == 0
-                ? Directory.EnumerateFiles(folder, "*.exe", Search).Any()
-                : executables.Any(exe => Directory.EnumerateFiles(folder, exe, Search).Any());
+                ? Directory.EnumerateFiles(folder, "*.exe", Search).FirstOrDefault()
+                : executables.Select(exe => Directory.EnumerateFiles(folder, exe, Search).FirstOrDefault())
+                    .FirstOrDefault(path => path is not null);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException) { return null; }
     }
 
     private static string[] SharedRoots()

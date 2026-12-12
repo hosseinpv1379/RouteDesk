@@ -48,7 +48,9 @@ Check(AppCatalog.FolderFromUninstallEntry(@"""D:\Games\WarThunder\""", null, nul
     AppCatalog.FolderFromUninstallEntry(null, @"""C:\Users\u\AppData\Local\slack\app-4.41.0\slack.exe"",0", null) ==
         @"C:\Users\u\AppData\Local\slack" &&
     AppCatalog.FolderFromUninstallEntry(null, null, @"""C:\Games\Tool\uninst.exe"" /S") == @"C:\Games\Tool" &&
-    AppCatalog.FolderFromUninstallEntry(null, null, "MsiExec.exe /X{1234}") is null,
+    AppCatalog.FolderFromUninstallEntry(null, null, "MsiExec.exe /X{1234}") is null &&
+    AppCatalog.IconFile(@"""C:\Games\WarThunder\launcher.exe"",0") == @"C:\Games\WarThunder\launcher.exe" &&
+    AppCatalog.IconFile("relative.ico") is null,
     "Find the whole install folder from install location, icon or uninstaller, above Squirrel version folders");
 string[] sharedRoots = [@"C:\Program Files", @"C:\Users\u\AppData\Local"];
 string[] forbiddenTrees = [@"C:\Windows"];

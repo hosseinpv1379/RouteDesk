@@ -7,11 +7,12 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Media.Imaging;
 using RouteDesk.Core;
 
 namespace RouteDesk.App;
 
-internal sealed record DetectedAppRow(DetectedApp App, string Name, string Detail, string Folder, bool Routed)
+internal sealed record DetectedAppRow(DetectedApp App, string Name, string Detail, string Folder, bool Routed, BitmapSource Icon)
 {
     public bool Matches(string query, AppCategory? category) =>
         (category is null || App.Category == category) &&
@@ -100,20 +101,27 @@ internal sealed partial class MainWindow
         {
             search.Focus();
             var routed = vm.Selected?.Paths.ToArray() ?? Array.Empty<string>();
-            DetectedApp[] apps;
-            try { apps = await Task.Run(SystemScan.Run); }
+            (DetectedApp App, BitmapSource Icon)[] apps;
+            // Icons are read on the scan thread; ReadIcon returns frozen bitmaps that the UI thread can use.
+            try
+            {
+                apps = await Task.Run(() => SystemScan.Run()
+                    .Select(app => (App: app, Icon: (app.Icon is { } file ? RunningApp.ReadIcon(file) : null) ?? RunningApp.FallbackIcon))
+                    .ToArray());
+            }
             catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 if (dialog.IsVisible) status.Text = L("ScanSystemFailed");
                 return;
             }
             if (!dialog.IsVisible) return;
-            rows = apps.Select(app =>
+            rows = apps.Select(item =>
             {
+                var app = item.App;
                 bool covered = AppCatalog.IsCovered(app.Folder, routed);
                 string detail = L("Category" + app.Category) + " · " + L("Source" + app.Source) +
                     (covered ? " · " + L("AlreadyRouted") : "");
-                return new DetectedAppRow(app, app.Name, detail, app.Folder, covered);
+                return new DetectedAppRow(app, app.Name, detail, app.Folder, covered, item.Icon);
             }).ToArray();
             loaded = true;
             Filter();
@@ -125,9 +133,18 @@ internal sealed partial class MainWindow
 
     private DataTemplate DetectedAppTemplate()
     {
+        var row = new FrameworkElementFactory(typeof(DockPanel));
+        row.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 3, 2, 3));
+        row.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(DetectedAppRow.Folder)));
+        var icon = new FrameworkElementFactory(typeof(Image));
+        icon.SetValue(DockPanel.DockProperty, Dock.Left);
+        icon.SetValue(FrameworkElement.WidthProperty, 32d);
+        icon.SetValue(FrameworkElement.HeightProperty, 32d);
+        icon.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 12, 0));
+        icon.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        icon.SetBinding(Image.SourceProperty, new Binding(nameof(DetectedAppRow.Icon)));
+        row.AppendChild(icon);
         var caption = new FrameworkElementFactory(typeof(StackPanel));
-        caption.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 3, 2, 3));
-        caption.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(DetectedAppRow.Folder)));
         var name = new FrameworkElementFactory(typeof(TextBlock));
         name.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
         name.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
@@ -144,6 +161,7 @@ internal sealed partial class MainWindow
         folder.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
         folder.SetBinding(TextBlock.TextProperty, new Binding(nameof(DetectedAppRow.Folder)));
         caption.AppendChild(folder);
-        return new DataTemplate(typeof(DetectedAppRow)) { VisualTree = caption };
+        row.AppendChild(caption);
+        return new DataTemplate(typeof(DetectedAppRow)) { VisualTree = row };
     }
 }

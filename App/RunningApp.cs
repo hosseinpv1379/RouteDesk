@@ -35,7 +35,7 @@ internal sealed record RunningApp(string Name, string ExecutablePath, BitmapSour
             }
         }
 
-        var fallback = SnapshotIcon(Drawing.SystemIcons.Application);
+        var fallback = FallbackIcon;
         return paths.Select(path => new RunningApp(ReadName(path), path, ReadIcon(path) ?? fallback))
             .OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(app => app.ExecutablePath, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -52,7 +52,9 @@ internal sealed record RunningApp(string Name, string ExecutablePath, BitmapSour
         return Path.GetFileNameWithoutExtension(path);
     }
 
-    private static BitmapSource? ReadIcon(string path)
+    internal static BitmapSource FallbackIcon { get; } = SnapshotIcon(Drawing.SystemIcons.Application);
+
+    internal static BitmapSource? ReadIcon(string path)
     {
         try
         {
