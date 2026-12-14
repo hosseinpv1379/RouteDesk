@@ -65,9 +65,9 @@ internal sealed partial class MainWindow : Window
     public MainWindow(MainViewModel model, bool startInTray, bool initialize = true)
     {
         vm = model;
-        if (vm.Selected is null && vm.SelectedXray is not null) page = "Xray";
+        if (vm.XrayReady && vm.Selected is null) page = "Xray";
         this.startInTray = startInTray;
-        Title = "RouteDesk";
+        Title = "vipnetworkvpn";
         Width = 1120;
         Height = 760;
         MinWidth = DeskTokens.WindowMinWidth;
@@ -75,12 +75,12 @@ internal sealed partial class MainWindow : Window
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Icon = LoadBitmap("Assets/RouteDesk.png");
-        using (var iconStream = OpenAsset("Assets/RouteDesk.ico"))
+        Icon = LoadBitmap("Assets/vipnetworkvpn.png");
+        using (var iconStream = OpenAsset("Assets/vipnetworkvpn.ico"))
         {
             trayIcon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize);
         }
-        tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "RouteDesk", Visible = true };
+        tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "vipnetworkvpn", Visible = true };
         tray.DoubleClick += (_, _) => Reveal();
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         int ticks = 0;
@@ -94,14 +94,7 @@ internal sealed partial class MainWindow : Window
             }
         };
         vm.Changed += UpdateLive;
-        PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.G && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
-            {
-                args.Handled = true;
-                _ = XrayPage ? XrayPrimaryAction() : PrimaryAction();
-            }
-        };
+        PreviewKeyDown += ShellKeys;
 
         Build();
         SourceInitialized += (_, _) => ApplyCaptionColors(this);
@@ -163,14 +156,14 @@ internal sealed partial class MainWindow : Window
             }
             catch (IOException) { }
         }
-        throw new IOException("A required RouteDesk resource is missing.");
+        throw new IOException("A required vipnetworkvpn resource is missing.");
     }
 
     private static Stream OpenAsset(string relativePath)
     {
         var uri = ResourceUri(relativePath);
         if (uri.IsFile) return File.OpenRead(uri.LocalPath);
-        return Application.GetResourceStream(uri)?.Stream ?? throw new IOException("A required RouteDesk resource is missing.");
+        return Application.GetResourceStream(uri)?.Stream ?? throw new IOException("A required vipnetworkvpn resource is missing.");
     }
 
     private static BitmapImage LoadBitmap(string relativePath)
@@ -210,41 +203,8 @@ internal sealed partial class MainWindow : Window
         FlowDirection = vm.Persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         ApplyCaptionColors(this);
 
-        var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Content = root;
-
-        var sidebar = new DockPanel { LastChildFill = true, Margin = new Thickness(16, 25, 16, 18) };
-        var nav = new Border { Background = theme.Rail, BorderBrush = theme.Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = sidebar };
-        root.Children.Add(nav);
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 0, 31) };
-        var mark = new Image { Source = Icon, Width = 35, Height = 35, Margin = new Thickness(0, 0, 10, 0),
-            FlowDirection = FlowDirection.LeftToRight };
-        brand.Children.Add(mark);
-        var wordmark = Text("RouteDesk", 20, ink, FontWeights.Bold);
-        wordmark.FlowDirection = FlowDirection.LeftToRight;
-        wordmark.VerticalAlignment = VerticalAlignment.Center;
-        brand.Children.Add(wordmark);
-        DockPanel.SetDock(brand, Dock.Top);
-        sidebar.Children.Add(brand);
-        var navButtons = new StackPanel();
-        sidebar.Children.Add(navButtons);
-        foreach (var (item, icon) in new[] { ("Home", "\uE80F"), ("Games", "\uE7FC"),
-                     ("Servers", "\uE968"), ("Xray", "\uE909"), ("Network", "\uE774"), ("Logs", "\uE9D9"), ("Settings", "\uE713") })
-        {
-            var button = MakeButton(item, () => Navigate(item));
-            button.Style = item == page ? theme.SelectedNavigation : theme.Navigation;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.Margin = new Thickness(0, 0, 0, 5);
-            button.MinHeight = 46;
-            button.Content = IconLabel(icon, L(item), item == page ? theme.Accent : muted);
-            navButtons.Children.Add(button);
-        }
-
-        var area = new DockPanel { LastChildFill = true };
-        Grid.SetColumn(area, 1);
-        root.Children.Add(area);
+        serverSearch = null;
+        var area = CreateShell();
         notification = Text("", 13, muted);
         AutomationProperties.SetLiveSetting(notification, AutomationLiveSetting.Polite);
         noticeBar = Tile(notification, theme.Panel, new Thickness(14, 9, 14, 9));
@@ -260,17 +220,24 @@ internal sealed partial class MainWindow : Window
         diagram = null;
         telemetryHint = null;
         trend = null;
-        body = new StackPanel { Margin = new Thickness(27, 24, 27, 14), MaxWidth = 1020 };
+        if (XrayPage && vm.XrayArchitectureSupported) XrayStatusBar(area);
+        body = new StackPanel { Margin = new Thickness(20, 15, 20, 12), MaxWidth = 1450 };
         area.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        var header = Text(L(page), 30, ink, FontWeights.SemiBold);
-        header.Margin = new Thickness(0, 0, 0, 17);
-        AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level1);
-        body.Children.Add(header);
+        if (XrayPage || WireGuardPage) EngineTabs();
+        else
+        {
+            var header = Text(L(page), 22, ink, FontWeights.SemiBold);
+            header.Margin = new Thickness(0, 0, 0, 17);
+            AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level1);
+            body.Children.Add(header);
+        }
         switch (page)
         {
             case "Servers": Profiles(); break;
-            case "Xray": XrayTab(); break;
+            case "Xray":
+            case "Subscriptions":
+            case "XrayApps": XrayTab(); break;
             case "Games": GamesAndApps(); break;
             case "Network": NetworkAnalyzer(); break;
             case "Logs": Activity(); break;
@@ -512,55 +479,18 @@ internal sealed partial class MainWindow : Window
     {
         var card = Card();
         card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
-        Paragraph(card, L("XrayMovedNote"));
         if (!vm.WireGuardProfiles.Any())
         {
             card.Children.Add(EmptyState("\uE8A5", "NoProfile", "ImportHint"));
             return;
         }
-        Heading(card, "EndpointQuality");
-        Paragraph(card, L("EndpointQualityNote"));
-        var probeResult = Text(L("UnknownMetric"), 13, muted);
-        probeResult.Margin = new Thickness(0, 0, 0, 8);
-        card.Children.Add(probeResult);
-        var probeRows = new StackPanel();
-        card.Children.Add(probeRows);
-        card.Children.Add(Row(MakeButton("TestAllServers", async () =>
-        {
-            probeResult.Text = L("ProbeRunning");
-            probeResult.Foreground = muted;
-            IReadOnlyList<ServerProbeReading> measurements;
-            try { measurements = await vm.ProbeServers(); }
-            catch (Exception e) when (e is SocketException or InvalidOperationException or ArgumentException)
-            {
-                probeResult.Text = L("NoEndpointReplies");
-                return;
-            }
-            probeRows.Children.Clear();
-            foreach (var measurement in measurements)
-            {
-                string average = measurement.Summary.AverageMilliseconds is double ms ? Unit(ms, "ms") : L("UnknownMetric");
-                string jitterValue = measurement.Summary.JitterMilliseconds is double spread ? Unit(spread, "ms") : L("UnknownMetric");
-                var line = Text(string.Format(CultureInfo.CurrentCulture, "{0} · {1} · {2} · {3}% {4}",
-                    measurement.ProfileName, average, jitterValue,
-                    measurement.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture), L("Lost")), 13, ink);
-                probeRows.Children.Add(line);
-            }
-            var best = measurements.Where(item => item.Summary.AverageMilliseconds is not null)
-                .OrderBy(item => item.Summary.FailurePercent).ThenBy(item => item.Summary.AverageMilliseconds).FirstOrDefault();
-            probeResult.Text = best is null ? L("NoEndpointReplies") : string.Format(CultureInfo.CurrentCulture,
-                L("BestEndpoint"), best.ProfileName, Unit(best.Summary.AverageMilliseconds!.Value, "ms"),
-                best.Summary.JitterMilliseconds is double jitter ? Unit(jitter, "ms") : L("UnknownMetric"),
-                best.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
-            probeResult.Foreground = best is null ? muted : theme.Accent;
-        }, true)));
         var list = MakeList(vm.WireGuardProfiles.ToArray(), 225);
         list.DisplayMemberPath = nameof(Profile.Name);
         list.SelectedItem = vm.Selected;
         list.SelectionChanged += async (_, _) =>
         {
             if (list.SelectedItem is Profile profile && !ReferenceEquals(profile, vm.Selected))
-                await Act(() => vm.Select(profile), rebuild: false);
+                await Act(() => vm.Select(profile));
         };
         card.Children.Add(list);
         if (vm.Selected is { } selected)
@@ -610,13 +540,52 @@ internal sealed partial class MainWindow : Window
             {
                 if (vm.Selected is not null && Confirm("DeleteConfirm")) await Act(vm.Delete);
             })));
+        var quality = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        Paragraph(quality, L("EndpointQualityNote"));
+        var probeResult = Text(L("UnknownMetric"), 13, muted);
+        probeResult.Margin = new Thickness(0, 0, 0, 8);
+        quality.Children.Add(probeResult);
+        var probeRows = new StackPanel();
+        quality.Children.Add(probeRows);
+        quality.Children.Add(Row(MakeButton("TestAllServers", async () =>
+        {
+            probeResult.Text = L("ProbeRunning");
+            probeResult.Foreground = muted;
+            IReadOnlyList<ServerProbeReading> measurements;
+            try { measurements = await vm.ProbeServers(); }
+            catch (Exception e) when (e is SocketException or InvalidOperationException or ArgumentException)
+            {
+                probeResult.Text = L("NoEndpointReplies");
+                return;
+            }
+            probeRows.Children.Clear();
+            foreach (var measurement in measurements)
+            {
+                string average = measurement.Summary.AverageMilliseconds is double ms ? Unit(ms, "ms") : L("UnknownMetric");
+                string jitterValue = measurement.Summary.JitterMilliseconds is double spread ? Unit(spread, "ms") : L("UnknownMetric");
+                var line = Text(string.Format(CultureInfo.CurrentCulture, "{0} · {1} · {2} · {3}% {4}",
+                    measurement.ProfileName, average, jitterValue,
+                    measurement.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture), L("Lost")), 13, ink);
+                probeRows.Children.Add(line);
+            }
+            var best = measurements.Where(item => item.Summary.AverageMilliseconds is not null)
+                .OrderBy(item => item.Summary.FailurePercent).ThenBy(item => item.Summary.AverageMilliseconds).FirstOrDefault();
+            probeResult.Text = best is null ? L("NoEndpointReplies") : string.Format(CultureInfo.CurrentCulture,
+                L("BestEndpoint"), best.ProfileName, Unit(best.Summary.AverageMilliseconds!.Value, "ms"),
+                best.Summary.JitterMilliseconds is double jitter ? Unit(jitter, "ms") : L("UnknownMetric"),
+                best.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
+            probeResult.Foreground = best is null ? muted : theme.Accent;
+        }, true)));
+        card.Children.Add(new Expander
+        {
+            Header = L("EndpointQuality"), Content = quality, Foreground = ink, Margin = new Thickness(0, 12, 0, 0)
+        });
     }
 
     private void GamesAndApps()
     {
         InstalledGame[] detected = [];
-        var discovery = Card();
-        Heading(discovery, "DetectedGames");
+        var discovery = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         Paragraph(discovery, L("GameDetectionNote"));
         var search = Input("", 36);
         AutomationProperties.SetName(search, L("SearchGames"));
@@ -670,6 +639,7 @@ internal sealed partial class MainWindow : Window
         remove.IsEnabled = false;
         list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedIndex >= 0;
         routes.Children.Add(Row(remove));
+        Card().Children.Add(new Expander { Header = L("DetectedGames"), Content = discovery, Foreground = ink });
     }
 
     private async Task LoadInstalledGames(StackPanel host, TextBlock status, string query,
@@ -852,7 +822,7 @@ internal sealed partial class MainWindow : Window
         var dialog = new SaveFileDialog
         {
             Title = L("ExportNetworkReport"),
-            FileName = "RouteDesk-network-report.txt",
+            FileName = "vipnetworkvpn-network-report.txt",
             Filter = "Text report (*.txt)|*.txt",
             AddExtension = true,
             DefaultExt = ".txt"
@@ -995,7 +965,8 @@ internal sealed partial class MainWindow : Window
         tray.ContextMenuStrip?.Dispose();
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add(L("Open"), null, (_, _) => Reveal());
-        trayConnect = new Forms.ToolStripMenuItem(L("Connect"), null, async (_, _) => await Act(vm.Connect));
+        trayConnect = new Forms.ToolStripMenuItem(L("Connect") + (XrayPage ? " · Xray" : " · WireGuard"), null,
+            async (_, _) => { if (XrayPage) { Reveal(); await XrayPrimaryAction(); } else await Act(vm.Connect); });
         trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
         menu.Items.Add(trayConnect);
         menu.Items.Add(trayDisconnect);
@@ -1040,7 +1011,7 @@ internal sealed partial class MainWindow : Window
         bool canDisconnect = !vm.Busy && vm.CanControlTunnel && !vm.Status.Offline;
         if (connectionAction is not null)
         {
-            string action = XrayPage ? (vm.XrayActive && !vm.Status.Offline ? "Disconnect" : "Connect") : PrimaryKey;
+            string action = XrayPage ? XrayActionKey : PrimaryKey;
             string label = L(action);
             if (!Equals(connectionAction.Content, label))
             {
@@ -1049,15 +1020,14 @@ internal sealed partial class MainWindow : Window
             }
             connectionAction.Style = action == "Disconnect" && connected ? theme.Secondary : theme.Primary;
             connectionAction.IsEnabled = XrayPage
-                ? canConnect || (vm.XrayActive && canDisconnect)
+                ? canConnect || (vm.XrayActive && canDisconnect) || (!vm.Busy && vm.Status.Offline && action is "ChooseRoutes" or "ImportXrayLinks")
                 : canDisconnect || (!vm.Busy && vm.Status.Offline && (canConnect || action is "ChooseProfile" or "ChooseRoutes"));
         }
         if (XrayPage) UpdateXrayDetails();
-        if (trayConnect is not null) trayConnect.Enabled = XrayPage
-            ? !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes : canConnect;
+        if (trayConnect is not null) trayConnect.Enabled = canConnect;
         if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
         if (trayRestore is not null) trayRestore.Enabled = vm.SupportsNetworkLockRestore;
-        tray.Text = "RouteDesk · " + L(stateKey);
+        tray.Text = "vipnetworkvpn · " + L(stateKey);
         notification.Text = vm.Busy ? L("Busy") :
             vm.Notice is { } notice ? L(notice) : "";
         notification.Foreground = vm.IsError ? theme.Alert : muted;
@@ -1138,7 +1108,7 @@ internal sealed partial class MainWindow : Window
         await work();
         if (rebuild || vm.IsError) Build();
         if (!IsVisible && vm.IsError && vm.Notice is { } notice)
-            tray.ShowBalloonTip(3500, "RouteDesk", L(notice), Forms.ToolTipIcon.Warning);
+            tray.ShowBalloonTip(3500, "vipnetworkvpn", L(notice), Forms.ToolTipIcon.Warning);
     }
 
     private void Reveal()
@@ -1161,7 +1131,7 @@ internal sealed partial class MainWindow : Window
             $"{package.Product}\n{L("Publisher")}  {package.Publisher}\n{L("Size")}  {package.Bytes / 1048576d:0.00} MiB"));
         return MessageBox.Show(this,
             $"{L("InstallConsent")}\n\n{details}\n\n{L("Terms")}\n\n{Dependency.OfficialSite}\n{Dependency.License}",
-            "RouteDesk", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No,
+            "vipnetworkvpn", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No,
             vm.Persian ? MessageBoxOptions.RtlReading : MessageBoxOptions.None) == MessageBoxResult.Yes;
     }
 
@@ -1220,11 +1190,11 @@ internal sealed partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true) await Act(() => AddRoutes(dialog.FolderNames));
     }
 
-    private bool Confirm(string key) => MessageBox.Show(this, L(key), "RouteDesk", MessageBoxButton.YesNo,
+    private bool Confirm(string key) => MessageBox.Show(this, L(key), "vipnetworkvpn", MessageBoxButton.YesNo,
         MessageBoxImage.Question, MessageBoxResult.No,
         vm.Persian ? MessageBoxOptions.RtlReading : MessageBoxOptions.None) == MessageBoxResult.Yes;
 
-    private void Tell(string key) => MessageBox.Show(L(key), "RouteDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+    private void Tell(string key) => MessageBox.Show(L(key), "vipnetworkvpn", MessageBoxButton.OK, MessageBoxImage.Information);
     private Task OpenLink(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }

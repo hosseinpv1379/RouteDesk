@@ -14,7 +14,7 @@ public static class NetworkReportFormatter
             : "Unknown";
 
         var report = new StringBuilder();
-        report.AppendLine("RouteDesk network report");
+        report.AppendLine("vipnetworkvpn network report");
         report.Append("Generated UTC: ").AppendLine(generatedUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture));
         report.Append("Connection state: ").AppendLine(connectionState);
         report.Append("Tunnel MTU: ").AppendLine(tunnelMtu?.ToString(CultureInfo.InvariantCulture) ?? "Unknown");

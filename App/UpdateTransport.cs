@@ -128,7 +128,7 @@ internal sealed class UpdateTransport : IDisposable
             Timeout = ReadTimeout,
             MaxResponseContentBufferSize = MetadataLimit
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RouteDesk-Update/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("vipnetworkvpn-Update/1.0");
         return client;
     }
 

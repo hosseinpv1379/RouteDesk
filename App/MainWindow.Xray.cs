@@ -16,7 +16,7 @@ namespace RouteDesk.App;
 // The Xray tab has its own servers, subscriptions, app list and connect button, separate from WireGuard.
 internal sealed partial class MainWindow
 {
-    private bool XrayPage => page == "Xray";
+    private bool XrayPage => page is "Xray" or "XrayApps" or "Subscriptions";
 
     private bool NeedsXrayRoutes => vm.XrayRoutes is { Mode: SplitMode.Include, Paths.Count: 0 };
 
@@ -31,36 +31,52 @@ internal sealed partial class MainWindow
     {
         if (!vm.XrayArchitectureSupported)
         {
-            var unsupported = Card();
-            unsupported.Children.Add(EmptyState("", "XrayTab", "UnsupportedXrayArchitecture"));
+            Card().Children.Add(EmptyState("\uE7BA", "XrayTab", "UnsupportedXrayArchitecture"));
             return;
         }
 
-        var hero = new StackPanel();
-        hero.Children.Add(Text(L("ConnectionStatus"), 13, muted, FontWeights.SemiBold));
-        var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 13) };
-        statusDot = new Ellipse { Width = 9, Height = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 10, 0) };
-        statusRow.Children.Add(statusDot);
-        state = Text("", 30, ink, FontWeights.SemiBold);
-        AutomationProperties.SetLiveSetting(state, AutomationLiveSetting.Polite);
-        statusRow.Children.Add(state);
-        hero.Children.Add(statusRow);
-        connectionAction = MakeButton("Connect", XrayPrimaryAction, true);
-        connectionAction.MinHeight = 46;
-        connectionAction.MinWidth = 142;
-        hero.Children.Add(Row(connectionAction, MakeButton("Check", () => Act(vm.Recheck))));
-        xrayServer = Text("", 13, muted);
-        xrayHint = Text("", 13, muted);
-        hero.Children.Add(xrayServer);
-        hero.Children.Add(xrayHint);
-        Paragraph(hero, L(XrayNoteKey));
-        var heroCard = Tile(hero, theme.Hero, new Thickness(22, 16, 22, 16));
-        heroCard.Margin = new Thickness(0, 0, 0, 13);
-        body.Children.Add(heroCard);
+        switch (page)
+        {
+            case "Subscriptions": XraySubscriptions(); break;
+            case "XrayApps": XrayRoutesCard(); break;
+            default: XrayServers(); break;
+        }
+    }
 
-        XrayServers();
-        XraySubscriptions();
-        XrayRoutesCard();
+    private string XrayActionKey => vm.XrayActive ? "Disconnect" :
+        vm.SelectedXray is null ? "ImportXrayLinks" : NeedsXrayRoutes ? "ChooseRoutes" : "Connect";
+
+    private void XrayStatusBar(DockPanel area)
+    {
+        var strip = new DockPanel { Margin = new Thickness(22, 10, 16, 10) };
+        connectionAction = MakeButton("Connect", XrayPrimaryAction, true);
+        connectionAction.MinWidth = 142;
+        connectionAction.MinHeight = 44;
+        DockPanel.SetDock(connectionAction, Dock.Right);
+        strip.Children.Add(connectionAction);
+        var check = ToolbarIcon("Check", "\uE72C", () => Act(vm.Recheck));
+        DockPanel.SetDock(check, Dock.Right);
+        strip.Children.Add(check);
+        var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        var line = new DockPanel();
+        statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 0, 9, 0) };
+        line.Children.Add(statusDot);
+        state = Text("", 16, ink, FontWeights.SemiBold);
+        AutomationProperties.SetLiveSetting(state, AutomationLiveSetting.Polite);
+        line.Children.Add(state);
+        xrayServer = Text("", 14, muted);
+        xrayServer.VerticalAlignment = VerticalAlignment.Center;
+        xrayServer.TextWrapping = TextWrapping.NoWrap;
+        xrayServer.TextTrimming = TextTrimming.CharacterEllipsis;
+        xrayServer.Margin = new Thickness(14, 0, 0, 0);
+        line.Children.Add(xrayServer);
+        details.Children.Add(line);
+        xrayHint = Text("", 13, muted);
+        details.Children.Add(xrayHint);
+        strip.Children.Add(details);
+        var bar = new Border { Background = theme.Panel, BorderBrush = theme.Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = strip };
+        DockPanel.SetDock(bar, Dock.Bottom);
+        area.Children.Add(bar);
     }
 
     private TextBlock? xrayServer, xrayHint;
@@ -71,15 +87,18 @@ internal sealed partial class MainWindow
         string? name = vm.ActiveXrayName ?? vm.SelectedXray?.Name;
         xrayServer.Text = name is null ? L("XrayNoServer")
             : string.Format(CultureInfo.CurrentCulture, L("XraySelectedServer"), name);
-        xrayHint.Text = vm.XrayActive ? L("XrayReconnectNote")
+        xrayHint.Text = !vm.XrayReady ? L("XrayMissing") : vm.XrayActive ? L("XrayReconnectNote")
             : !vm.Status.Offline ? L(vm.Status.State == RouteDesk.WireSock.TunnelState.Connected ? "XrayWireGuardActive" : "CheckOrDisconnect")
-            : NeedsXrayRoutes ? L("XrayChooseApps") : "";
+            : vm.SelectedXray is null ? "" : NeedsXrayRoutes ? L("XrayChooseApps") : L(vm.XrayRoutes.Mode == SplitMode.Include ? "Include" : "Exclude");
         xrayHint.Visibility = xrayHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private Task XrayPrimaryAction()
     {
         if (vm.XrayActive) return Act(vm.Disconnect);
+        if (!vm.Status.Offline) return Task.CompletedTask;
+        if (vm.SelectedXray is null) return ImportXrayLinks();
+        if (NeedsXrayRoutes) return page == "XrayApps" ? PickApps() : Navigate("XrayApps");
         return XrayCanConnect ? ConnectXrayWithConsent() : Task.CompletedTask;
     }
 
@@ -142,7 +161,8 @@ internal sealed partial class MainWindow
             foreach (var profile in profiles)
             {
                 handshakeResults.Remove(profile.Id);
-                rows[profile.Id].Text = "";
+                rows[profile.Id].Text = "—";
+                rows[profile.Id].Foreground = muted;
             }
             message.Text = ProgressText();
             try
@@ -175,66 +195,185 @@ internal sealed partial class MainWindow
         row.Foreground = result.State == HandshakeState.Success ? theme.Accent : theme.Alert;
     }
 
+    private static Grid ServerLine()
+    {
+        var line = new Grid();
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(45) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(122) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        return line;
+    }
+
+    private TextBlock ServerCell(Grid grid, int column, string value, bool heading = false)
+    {
+        var cell = Text(value, heading ? 12 : 14, heading || column == 0 ? muted : ink,
+            heading || column == 1 ? FontWeights.SemiBold : FontWeights.Normal);
+        cell.TextWrapping = TextWrapping.NoWrap;
+        cell.TextTrimming = TextTrimming.CharacterEllipsis;
+        cell.VerticalAlignment = VerticalAlignment.Center;
+        cell.Margin = new Thickness(0, 0, 9, 0);
+        if (!heading && column is 1 or 3) cell.ToolTip = value;
+        Grid.SetColumn(cell, column);
+        grid.Children.Add(cell);
+        return cell;
+    }
+
     private void XrayServers()
     {
         var card = Card();
-        Heading(card, "XrayServers");
-        card.Children.Add(Row(MakeButton("AddSubscription", AddSubscription, true),
-            MakeButton("ImportXrayLinks", ImportXrayLinks), MakeButton("ImportXrayFile", ImportXrayFile)));
         var servers = vm.XrayProfiles.ToArray();
         var ids = servers.Select(server => server.Id).ToHashSet();
         foreach (var id in handshakeResults.Keys.Where(id => !ids.Contains(id)).ToArray()) handshakeResults.Remove(id);
+        var actions = Row(MakeButton("AddSubscription", AddSubscription, true),
+            MakeButton("ImportXrayLinks", ImportXrayLinks), MakeButton("ImportXrayFile", ImportXrayFile));
         if (servers.Length == 0)
         {
-            card.Children.Add(EmptyState("", "XrayNoServers", "XrayImportHint"));
+            var empty = new StackPanel { Margin = new Thickness(20, 40, 20, 45), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 510 };
+            empty.Children.Add(new Image { Source = Icon, Width = 66, Height = 66, FlowDirection = FlowDirection.LeftToRight });
+            var welcome = Text(L("WelcomeServers"), 22, ink, FontWeights.SemiBold);
+            welcome.TextAlignment = TextAlignment.Center;
+            welcome.Margin = new Thickness(0, 15, 0, 6);
+            empty.Children.Add(welcome);
+            var hint = Text(L("XrayImportHint"), 14, muted);
+            hint.TextAlignment = TextAlignment.Center;
+            hint.Margin = new Thickness(0, 0, 0, 16);
+            empty.Children.Add(hint);
+            actions.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.Children.Add(actions);
+            card.Children.Add(empty);
             return;
         }
+
+        var tools = new DockPanel();
+        tools.Children.Add(actions);
+        var search = serverSearch = Input("", 38);
+        search.Margin = new Thickness(12, 5, 0, 7);
+        search.Padding = new Thickness(10, 6, 10, 6);
+        search.VerticalContentAlignment = VerticalAlignment.Center;
+        search.ToolTip = L("SearchServers");
+        AutomationProperties.SetName(search, L("SearchServers"));
+        var searchBox = new Grid { MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var placeholder = Text(L("SearchServers"), 13, muted);
+        placeholder.VerticalAlignment = VerticalAlignment.Center;
+        placeholder.Margin = new Thickness(24, 0, 10, 0);
+        placeholder.IsHitTestVisible = false;
+        searchBox.Children.Add(search);
+        searchBox.Children.Add(placeholder);
+        tools.Children.Add(searchBox);
+        card.Children.Add(tools);
+
         var names = vm.Settings.Subscriptions.ToDictionary(item => item.Id, item => item.Name);
         var rows = new Dictionary<Guid, TextBlock>();
-        var list = MakeList(servers.Select(profile =>
+        var searchable = new Dictionary<Guid, string>();
+        var protocols = new Dictionary<Guid, TextBlock>();
+        var header = ServerLine();
+        header.Margin = new Thickness(20, 9, 20, 5);
+        ServerCell(header, 0, "#", true);
+        ServerCell(header, 1, L("ServerName"), true);
+        ServerCell(header, 2, L("Protocol"), true);
+        ServerCell(header, 3, L("ServerGroup"), true);
+        ServerCell(header, 4, L("Delay"), true);
+        card.Children.Add(header);
+
+        var items = servers.Select((profile, index) =>
         {
-            string label = profile.SubscriptionId is Guid id && names.TryGetValue(id, out string? group)
-                ? profile.Name + "  ·  " + group : profile.Name;
-            var panel = new WrapPanel();
-            var result = Text("", 13, muted, FontWeights.SemiBold);
-            result.Margin = new Thickness(0, 0, 10, 0);
+            string group = profile.SubscriptionId is Guid id && names.TryGetValue(id, out string? title) ? title : L("Manual");
+            var line = ServerLine();
+            ServerCell(line, 0, (index + 1).ToString(CultureInfo.CurrentCulture));
+            ServerCell(line, 1, profile.Name);
+            var protocol = ServerCell(line, 2, "…");
+            protocol.Foreground = theme.Accent;
+            protocols[profile.Id] = protocol;
+            ServerCell(line, 3, group).Foreground = muted;
+            var result = ServerCell(line, 4, "—");
             rows[profile.Id] = result;
             if (handshakeResults.TryGetValue(profile.Id, out var previous)) SetHandshakeRow(result, previous);
-            panel.Children.Add(result);
-            panel.Children.Add(Text(label, 14, ink));
-            var item = new ListBoxItem { Content = panel, Tag = profile };
-            AutomationProperties.SetName(item, label);
+            var item = new ListBoxItem { Content = line, Tag = profile };
+            searchable[profile.Id] = $"{profile.Name}  {group}";
+            AutomationProperties.SetName(item, searchable[profile.Id]);
             return item;
-        }).ToArray(), 240);
-        list.SelectedIndex = Array.FindIndex(servers, profile => ReferenceEquals(profile, vm.SelectedXray));
-        list.SelectionChanged += async (_, _) =>
-        {
-            if (list.SelectedItem is ListBoxItem { Tag: Profile profile } && !ReferenceEquals(profile, vm.SelectedXray))
-                await Act(() => vm.SelectXray(profile), rebuild: false);
-        };
+        }).ToArray();
+        var list = MakeList(items, 275);
+        void SizeList() => list.Height = Math.Clamp(ActualHeight - 475, 170, 700);
+        void Resize(object? sender, SizeChangedEventArgs args) => SizeList();
+        list.Loaded += (_, _) => { SizeList(); SizeChanged += Resize; };
+        list.Unloaded += (_, _) => SizeChanged -= Resize;
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         AutomationProperties.SetName(list, L("XrayServers"));
         card.Children.Add(list);
+        var summary = Text("", 13, muted, FontWeights.SemiBold);
+        AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
+        var single = MakeButton("HandshakeOne", () => list.SelectedItem is ListBoxItem { Tag: Profile profile }
+            ? RunHandshakes([profile], rows, summary) : Task.CompletedTask, true);
+        var all = MakeButton("HandshakeAll", () => RunHandshakes(servers, rows, summary));
+        all.IsEnabled = vm.XrayReady;
+        single.ToolTip = all.ToolTip = L("HandshakeNote");
         var delete = MakeButton("Delete", async () =>
         {
             if (list.SelectedItem is ListBoxItem { Tag: Profile profile } && Confirm("DeleteConfirm"))
                 await Act(() => vm.DeleteXray(profile));
         });
-        var summary = Text("", 14, ink, FontWeights.SemiBold);
-        AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
-        var single = MakeButton("HandshakeOne", () => vm.SelectedXray is { } selected
-            ? RunHandshakes([selected], rows, summary) : Task.CompletedTask, true);
-        var all = MakeButton("HandshakeAll", () => RunHandshakes(servers, rows, summary));
-        single.IsEnabled = all.IsEnabled = vm.XrayReady;
-        card.Children.Add(Row(single, all, delete));
+        var count = Text("", 13, muted);
+        count.VerticalAlignment = VerticalAlignment.Center;
+        var bottom = new DockPanel();
+        DockPanel.SetDock(count, Dock.Right);
+        bottom.Children.Add(count);
+        bottom.Children.Add(Row(single, all, delete));
+        card.Children.Add(bottom);
         card.Children.Add(summary);
-        Paragraph(card, L("HandshakeNote"));
+
+        bool filtering = false;
+        void Filter()
+        {
+            string query = search.Text.Trim();
+            placeholder.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            filtering = true;
+            var matches = items.Where(item => searchable[((Profile)item.Tag).Id].Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
+            list.ItemsSource = matches;
+            list.SelectedItem = matches.FirstOrDefault(item => ReferenceEquals(item.Tag, vm.SelectedXray));
+            filtering = false;
+            count.Text = matches.Length == 0 ? L("NoServerMatch") :
+                string.Format(CultureInfo.CurrentCulture, L("ServerCount"), matches.Length, servers.Length);
+            single.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
+            delete.IsEnabled = list.SelectedIndex >= 0;
+            if (list.SelectedItem is { } selected) list.ScrollIntoView(selected);
+        }
+        search.TextChanged += (_, _) => Filter();
+        list.SelectionChanged += async (_, _) =>
+        {
+            if (filtering) return;
+            single.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
+            delete.IsEnabled = list.SelectedIndex >= 0;
+            if (list.SelectedItem is ListBoxItem { Tag: Profile profile } && !ReferenceEquals(profile, vm.SelectedXray))
+                await Act(() => vm.SelectXray(profile), rebuild: false);
+        };
+        Filter();
+        _ = LoadProtocols();
+
+        async Task LoadProtocols()
+        {
+            var labels = await Task.Run(() => servers.Select(MainViewModel.ProtocolLabel).ToArray());
+            if (!ReferenceEquals(search, serverSearch)) return;
+            for (int i = 0; i < servers.Length; i++)
+            {
+                Guid id = servers[i].Id;
+                protocols[id].Text = labels[i];
+                searchable[id] += "  " + labels[i];
+                AutomationProperties.SetName(items[i], searchable[id]);
+            }
+            if (search.Text.Length != 0) Filter();
+        }
     }
 
     private void XraySubscriptions()
     {
-        if (vm.Settings.Subscriptions.Count == 0) return;
-        var card = Card(new Thickness(0, 13, 0, 0));
-        Heading(card, "Subscriptions");
+        var card = Card();
+        var actions = Row(MakeButton("AddSubscription", AddSubscription, true));
+        if (vm.Settings.Subscriptions.Count > 1) actions.Children.Add(MakeButton("UpdateAll", () => Act(vm.RefreshAllSubscriptions)));
+        card.Children.Add(actions);
+        if (vm.Settings.Subscriptions.Count == 0) Paragraph(card, L("SubscriptionNote"));
         foreach (var subscription in vm.Settings.Subscriptions.ToArray())
         {
             var line = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
@@ -253,14 +392,12 @@ internal sealed partial class MainWindow
             line.Children.Add(info);
             card.Children.Add(line);
         }
-        if (vm.Settings.Subscriptions.Count > 1) card.Children.Add(Row(MakeButton("UpdateAll", () => Act(vm.RefreshAllSubscriptions))));
     }
 
     private void XrayRoutesCard()
     {
         var routes = vm.XrayRoutes;
-        var card = Card(new Thickness(0, 13, 0, 0));
-        Heading(card, "XrayApps");
+        var card = Card();
         Paragraph(card, L("XrayAppsNote"));
         card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)routes.Mode,
             pick => Act(() => vm.SetXrayMode((SplitMode)pick))));

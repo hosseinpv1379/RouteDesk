@@ -14,7 +14,7 @@ internal sealed partial class MainViewModel
     private static HttpClient CreateSubscriptionClient()
     {
         var client = new HttpClient(new HttpClientHandler { UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All });
-        client.DefaultRequestHeaders.UserAgent.ParseAdd($"RouteDesk/{AppVersion}");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"vipnetworkvpn/{AppVersion}");
         return client;
     }
 

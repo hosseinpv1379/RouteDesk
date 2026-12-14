@@ -10,26 +10,26 @@ internal sealed class DeskTheme
 {
     public DeskTheme(bool light)
     {
-        Canvas = Paint(light ? "#EEF2EE" : "#101513");
-        Rail = Paint(light ? "#F6F8F5" : "#101714");
-        Panel = Paint(light ? "#FFFFFF" : "#19221D");
-        Inset = Paint(light ? "#EFF3EF" : "#141C17");
-        Surface = Paint(light ? "#E9F0E9" : "#25342A");
-        Ink = Paint(light ? "#17281E" : "#F0F6EF");
-        Muted = Paint(light ? "#536759" : "#ABBDAD");
-        Line = Paint(light ? "#D5E0D7" : "#33463A");
-        Accent = Paint(light ? "#216C41" : "#A7EB89");
-        Action = Accent;
+        Canvas = Paint(light ? "#F3F6FB" : "#0B1120");
+        Rail = Paint(light ? "#FFFFFF" : "#101A2D");
+        Panel = Paint(light ? "#FFFFFF" : "#121D31");
+        Inset = Paint(light ? "#F7F9FD" : "#0D1729");
+        Surface = Paint(light ? "#E9F1FF" : "#1A3053");
+        Ink = Paint(light ? "#142747" : "#F2F7FF");
+        Muted = Paint(light ? "#536581" : "#A8B9D2");
+        Line = Paint(light ? "#D9E2EF" : "#263852");
+        Accent = Paint(light ? "#1251BE" : "#68DFF9");
+        Action = Paint(light ? "#155ADC" : "#1C62DC");
         Alert = Paint(light ? "#A63123" : "#FFB0A3");
         Warning = Paint(light ? "#855600" : "#F3CC73");
-        OnAction = Paint(light ? "#FFFFFF" : "#122619");
+        OnAction = Brushes.White;
         Hero = new LinearGradientBrush(((SolidColorBrush)Panel).Color,
-            ((SolidColorBrush)Paint(light ? "#DFEFDF" : "#243B2B")).Color, new Point(0, .35), new Point(1, .7));
+            ((SolidColorBrush)Paint(light ? "#DEEDFF" : "#153158")).Color, new Point(0, .35), new Point(1, .7));
         Primary = ButtonStyle(Action,
-            Paint(light ? "#1A5835" : "#B6F4A4"), Paint(light ? "#174A2E" : "#92D681"), Action, OnAction);
-        Secondary = ButtonStyle(Surface, Paint(light ? "#E0EBE1" : "#304134"), Inset, Line, Ink);
+            Paint(light ? "#124CC6" : "#286DEB"), Paint(light ? "#113FA0" : "#175DD3"), Action, OnAction);
+        Secondary = ButtonStyle(Surface, Paint(light ? "#DCE9FF" : "#243E63"), Inset, Line, Ink);
         Navigation = ButtonStyle(Brushes.Transparent, Surface, Inset, Brushes.Transparent, Muted);
-        SelectedNavigation = ButtonStyle(Surface, Paint(light ? "#E0EBE1" : "#304134"), Inset, Line, Accent);
+        SelectedNavigation = ButtonStyle(Surface, Paint(light ? "#DCE9FF" : "#243E63"), Inset, Line, Accent);
         Choice = ChoiceStyle();
         List = ListStyle();
         ListItem = ListItemStyle();
@@ -122,7 +122,7 @@ internal sealed class DeskTheme
         var template = ContentTemplate(typeof(ListBoxItem), radius: 8);
         Trigger(template, UIElement.IsMouseOverProperty, true, Border.BackgroundProperty, Panel);
         Trigger(template, ListBoxItem.IsSelectedProperty, true, Border.BackgroundProperty, Surface);
-        Trigger(template, ListBoxItem.IsSelectedProperty, true, Border.BorderBrushProperty, Line);
+        Trigger(template, ListBoxItem.IsSelectedProperty, true, Border.BorderBrushProperty, Accent);
         Decorate(template);
         style.Setters.Add(new Setter(Control.TemplateProperty, template));
         return style;

@@ -24,7 +24,7 @@ internal static class Program
         using var mutex = new Mutex(true, "Local\\RouteDesk.Desktop", out bool firstInstance);
         if (!firstInstance)
         {
-            MessageBox.Show("RouteDesk is already running. Open it from the notification area.", "RouteDesk");
+            MessageBox.Show("vipnetworkvpn is already running. Open it from the notification area.", "vipnetworkvpn");
             return 0;
         }
         try
@@ -36,8 +36,8 @@ internal static class Program
         }
         catch (Exception)
         {
-            MessageBox.Show("RouteDesk could not start. Check access to %LOCALAPPDATA%\\RouteDesk and its settings backup.\n\n" +
-                "برنامه اجرا نشد. دسترسی به پوشهٔ تنظیمات و نسخهٔ پشتیبان را بررسی کنید.", "RouteDesk",
+            MessageBox.Show("vipnetworkvpn could not start. Check access to %LOCALAPPDATA%\\RouteDesk and its settings backup.\n\n" +
+                "برنامه اجرا نشد. دسترسی به پوشهٔ تنظیمات و نسخهٔ پشتیبان را بررسی کنید.", "vipnetworkvpn",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally { Log.CloseAndFlush(); }

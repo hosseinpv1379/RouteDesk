@@ -5,10 +5,12 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>RouteDesk</AssemblyName>
+    <AssemblyName>vipnetworkvpn</AssemblyName>
+    <Product>vipnetworkvpn</Product>
+    <AssemblyTitle>vipnetworkvpn</AssemblyTitle>
     <RootNamespace>RouteDesk.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets/RouteDesk.ico</ApplicationIcon>
+    <ApplicationIcon>Assets/vipnetworkvpn.ico</ApplicationIcon>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
@@ -19,7 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets/Fonts/*.ttf" />
-    <Resource Include="Assets/RouteDesk.ico;Assets/RouteDesk.png" />
+    <Resource Include="Assets/vipnetworkvpn.ico;Assets/vipnetworkvpn.png" />
     <EmbeddedResource Include="../LICENSE" Link="Licenses/RouteDesk-LICENSE.txt" />
     <EmbeddedResource Include="../ThirdPartyNotices/*.txt" Link="Licenses/%(Filename)%(Extension)" />
   </ItemGroup>

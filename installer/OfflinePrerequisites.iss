@@ -10,7 +10,7 @@ var
 begin
   if not Exec(SetupHelper, Operation + ' ' + SetupArchitecture,
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-    RaiseException('Could not start the RouteDesk prerequisite check. ' + SysErrorMessage(ExitCode));
+    RaiseException('Could not start the vipnetworkvpn prerequisite check. ' + SysErrorMessage(ExitCode));
   Log('Offline prerequisites (' + Operation + ', ' + SetupArchitecture + '): ' + IntToStr(ExitCode));
   Result := ExitCode;
 end;

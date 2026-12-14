@@ -17,6 +17,33 @@ internal sealed partial class MainViewModel
         JsonSerializer.Deserialize<XrayLinkConfig>(Unprotect(profile.ProtectedConfig))
             ?? throw new ConfigException("BadXrayLink");
 
+    // Cache only the protocol label for the lifetime of the profile. Never persist decrypted fields.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Profile, string> ProtocolLabels = new();
+
+    public static string ProtocolLabel(Profile profile) => ProtocolLabels.GetValue(profile, static server =>
+    {
+        try
+        {
+            return ReadXray(server).Protocol switch
+            {
+                XrayProtocol.Vless => "VLESS",
+                XrayProtocol.Vmess => "VMess",
+                XrayProtocol.Hysteria => "Hysteria 2",
+                XrayProtocol.Masque => "MASQUE",
+                XrayProtocol.Http => "HTTP",
+                XrayProtocol.Socks => "SOCKS",
+                XrayProtocol.Trojan => "Trojan",
+                XrayProtocol.Shadowsocks => "Shadowsocks",
+                XrayProtocol.WireGuard => "WireGuard",
+                _ => "Xray"
+            };
+        }
+        catch (Exception e) when (e is ConfigException or CryptographicException or JsonException or FormatException)
+        {
+            return "—";
+        }
+    });
+
     public Task TestXray(Profile[] profiles, Action<Profile, XrayHandshakeResult> report, CancellationToken token) =>
         Execute("XrayHandshake", async () =>
         {

@@ -115,7 +115,7 @@ public static class XrayConfigBuilder
                     ["settings"] = new JsonObject
                     {
                         ["name"] = adapterName,
-                        ["desc"] = "RouteDesk Xray",
+                        ["desc"] = "vipnetworkvpn Xray",
                         ["guid"] = adapterId.ToString("D"),
                         ["mtu"] = 1500,
                         ["gateway"] = StringArray("198.18.0.1/16", "fdfe:dcba:9876::1/64"),

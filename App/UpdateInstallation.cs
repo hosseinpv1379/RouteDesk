@@ -33,7 +33,8 @@ internal sealed record UpdateInstallation(string Executable, bool? AllUsers)
                 using var root = RegistryKey.OpenBaseKey(hive, view);
                 using var key = root.OpenSubKey(UninstallKey);
                 if (key?.GetValue("InstallLocation") is string directory &&
-                    string.Equals(Path.Combine(directory, "RouteDesk.exe"), executable, StringComparison.OrdinalIgnoreCase))
+                    (string.Equals(Path.Combine(directory, "vipnetworkvpn.exe"), executable, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(Path.Combine(directory, "RouteDesk.exe"), executable, StringComparison.OrdinalIgnoreCase)))
                     return new(executable, hive == RegistryHive.LocalMachine);
             }
         }
@@ -55,6 +56,6 @@ internal sealed record UpdateInstallation(string Executable, bool? AllUsers)
     {
         var info = new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(file) };
         foreach (string arg in args) info.ArgumentList.Add(arg);
-        using var started = Process.Start(info) ?? throw new Win32Exception("Could not start the RouteDesk update.");
+        using var started = Process.Start(info) ?? throw new Win32Exception("Could not start the vipnetworkvpn update.");
     }
 }

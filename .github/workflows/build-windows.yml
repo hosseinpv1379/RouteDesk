@@ -69,7 +69,7 @@ jobs:
           $setupArguments = @('/CURRENTUSER', '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"")
           $setup = Start-Process ./product/RouteDesk-Setup.exe -ArgumentList $setupArguments -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Setup failed with exit code $($setup.ExitCode)." }
-          $app = Join-Path $destination 'RouteDesk.exe'
+          $app = Join-Path $destination 'vipnetworkvpn.exe'
           if ((Get-FileHash $app).Hash -ne (Get-FileHash ./product/RouteDesk-Installed-x64.exe).Hash) {
             throw 'The custom installation does not contain the expected x64 executable.'
           }
@@ -180,7 +180,9 @@ jobs:
           files+=(SHA256SUMS.txt)
           if ! release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null); then
             cat > release-notes.md <<'EOF'
-          ## نصب RouteDesk روی ویندوز
+          ## نصب vipnetworkvpn روی ویندوز
+
+          نام برنامه از RouteDesk به vipnetworkvpn تغییر کرده است. برای سازگاری با به‌روزرسانی خودکار نسخه‌های قبلی، نام فایل‌های نصب با RouteDesk شروع می‌شود. برای استفاده از Xray و Wintun نسخهٔ x64 را انتخاب کنید.
 
           فایل نصب آفلاین متناسب با معماری ویندوز را دانلود و اجرا کنید. هر فایل ‎.NET Desktop Runtime و WireSock همان معماری را همراه دارد.
 
@@ -191,7 +193,7 @@ jobs:
           چک‌سام فایل‌ها در `SHA256SUMS.txt` آمده است.
           EOF
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-              --title "RouteDesk $RELEASE_TAG" --notes-file release-notes.md
+              --title "vipnetworkvpn $RELEASE_TAG" --notes-file release-notes.md
             release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
           fi
 

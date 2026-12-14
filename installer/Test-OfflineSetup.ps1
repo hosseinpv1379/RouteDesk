@@ -127,7 +127,7 @@ try {
     if (Get-NetAdapter | Where-Object Status -eq Up) { throw 'A network adapter remained up.' }
 
     Invoke-Setup $offline @("/DIR=`"$destination`"") 7 $declineLog
-    if (Test-Path -LiteralPath (Join-Path $destination 'RouteDesk.exe')) {
+    if (Test-Path -LiteralPath (Join-Path $destination 'vipnetworkvpn.exe')) {
         throw 'Setup installed RouteDesk after prerequisite consent was withheld.'
     }
 
@@ -155,7 +155,8 @@ try {
         $cleanArguments = @('/AcceptPrerequisiteLicenses=1')
     }
     Invoke-Setup $offline $cleanArguments 0 $cleanLog
-    $app = Join-Path $destination 'RouteDesk.exe'
+    $app = Join-Path $destination 'vipnetworkvpn.exe'
+    if ($PreviousInstaller -and !(Test-Path -LiteralPath $app)) { $app = $previousApp }
     if ((Get-FileHash -LiteralPath $app).Hash -ne $expectedApp) { throw 'Incorrect x64 payload in the custom folder.' }
     $probe = Start-Process $app -ArgumentList '--offline-setup probe x64' -Wait -PassThru
     if ($probe.ExitCode -ne 0) { throw 'Setup did not leave a compatible WireSock installation.' }

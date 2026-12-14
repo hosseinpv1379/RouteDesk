@@ -77,12 +77,12 @@ try {
     foreach ($architecture in $architectures) {
         $rid = "win-$architecture"
         $portable = "RouteDesk-$rid.exe"
-        Publish-Executable $project $rid 'RouteDesk' $portable $true
+        Publish-Executable $project $rid 'vipnetworkvpn' $portable $true
         $published.Add($portable)
         if ($Installer -or $OfflineInstaller) {
             $installed = "RouteDesk-Installed-$architecture.exe"
             $helper = "RouteDesk-Prerequisites-$architecture.exe"
-            Publish-Executable $project $rid 'RouteDesk' $installed $false
+            Publish-Executable $project $rid 'vipnetworkvpn' $installed $false
             Publish-Executable (Join-Path $PSScriptRoot 'SetupHelper/SetupHelper.csproj') $rid `
                 'RouteDesk-Prerequisites' $helper $true -Trim
             $testPayloads.Add($installed)
