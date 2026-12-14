@@ -170,6 +170,7 @@ internal sealed partial class MainViewModel
             try
             {
                 var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
+                if (profile.Mode == SplitMode.Full) parsed = WireGuardConfig.Parse(parsed.Render(profile.Mode, profile.Paths));
                 candidates.Add(new ActiveTelemetry(profile, parsed, usesVirtualAdapter: true, allowSharedName: false, Settings.KillSwitch));
             }
             catch (Exception e) when (e is ConfigException or CryptographicException or FormatException) { }

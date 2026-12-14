@@ -101,6 +101,16 @@ Check(!parsed.Render().Contains("DisallowedApps"), "Discard imported split rules
 Check(parsed.Render(SplitMode.Include, paths).Contains("#@ws:AllowedApps = " + string.Join(", ", paths)), "Include Persian and space paths");
 Check(parsed.Render(SplitMode.Exclude, paths).Contains("#@ws:DisallowedApps"), "Exclude mode");
 Check(!parsed.Render(SplitMode.Exclude, []).Contains("DisallowedApps"), "Allow empty exclude list");
+string fullWg = restricted.Render(SplitMode.Full, paths);
+Check(fullWg.Contains("AllowedIPs = 0.0.0.0/0, ::/0") && !fullWg.Contains("Apps") &&
+    restricted.Render(SplitMode.Include, paths).Contains("AllowedIPs = 10.1.2.3/24"),
+    "Full WireGuard replaces restricted routes without changing the saved split profile");
+Check(!excluded.Render(SplitMode.Full, []).Contains("DisallowedIPs") &&
+    !WireGuardConfig.Parse(config.Replace(", fd00::2/128", "")).Render(SplitMode.Full, []).Contains("::/0"),
+    "Full WireGuard clears peer exclusions and respects tunnel address families");
+var restrictedPeers = restricted.Render();
+Reject(() => WireGuardConfig.Parse(restrictedPeers + restrictedPeers[restrictedPeers.IndexOf("[Peer]")..])
+    .Render(SplitMode.Full, paths), "FullNeedsGateway");
 Reject(() => parsed.Render(SplitMode.Include, []), "NoPaths");
 Reject(() => parsed.Render(SplitMode.Include, [@"C:\Bad,Path"]), "BadPath");
 Reject(() => WireGuardConfig.Parse(config.Replace(key, "bad")), "BadKey");
@@ -284,16 +294,18 @@ using (var document = JsonDocument.Parse(includeJson))
     var root = document.RootElement;
     var tun = root.GetProperty("inbounds")[0].GetProperty("settings");
     var rules = root.GetProperty("routing").GetProperty("rules");
-    var process = rules[3];
+    var process = rules[2];
     int lastRule = rules.GetArrayLength() - 1;
     Check(tun.GetProperty("autoSystemRoutingTable").GetArrayLength() == 2 &&
-        tun.GetProperty("autoSystemWfpBlockLeak").GetArrayLength() == 2 &&
-        tun.GetProperty("autoOutboundsInterface").GetString() == "auto",
-        "Generate explicit dual-stack TUN, DNS-leak filters and loop protection");
-    Check(rules[0].GetProperty("ip").GetArrayLength() == 2 && rules[1].GetProperty("port").GetInt32() == 53 &&
-        rules[1].GetProperty("network").GetString() == "tcp,udp" &&
-        rules[2].GetProperty("ip").EnumerateArray().Any(ip => ip.GetString() == "fe80::/10"),
-        "Route loopback, DNS and LAN/IPv6 before app rules");
+        tun.GetProperty("autoOutboundsInterface").GetString() == "auto" &&
+        tun.GetProperty("autoSystemWfpBlockLeak").EnumerateArray().Single().GetString() == "misconfigtun" &&
+        !tun.TryGetProperty("dns", out _) && !rules.EnumerateArray().Any(r => r.TryGetProperty("port", out _)) &&
+        !root.GetProperty("outbounds").EnumerateArray().Any(o => o.GetProperty("protocol").GetString() == "dns"),
+        "Include preserves system resolvers and does not force direct apps through proxy DNS");
+    Check(rules[0].GetProperty("ip").GetArrayLength() == 2 &&
+        rules[1].GetProperty("ip").EnumerateArray().Any(ip => ip.GetString() == "fe80::/10") &&
+        rules.GetArrayLength() == 4 && root.GetProperty("outbounds")[1].GetProperty("protocol").GetString() == "freedom",
+        "Include routes loopback and LAN directly, then apps and a direct fallback");
     Check(process.GetProperty("process").GetArrayLength() == 5 &&
         process.GetProperty("process")[0].GetString() == "C:/Games/آزمایش/client.exe" &&
         process.GetProperty("process")[1].GetString() == "C:/games/آزمایش/CLIENT.EXE" &&
@@ -302,9 +314,6 @@ using (var document = JsonDocument.Parse(includeJson))
         process.GetProperty("outboundTag").GetString() == "proxy" &&
         rules[lastRule].GetProperty("outboundTag").GetString() == "direct",
         "Generate Include process precedence, exact files and folder matching");
-    Check(root.GetProperty("outbounds")[2].GetProperty("streamSettings").GetProperty("sockopt")
-        .GetProperty("dialerProxy").GetString() == "proxy",
-        "Send system DNS through the configured proxy outbound");
     Check(root.GetProperty("policy").GetProperty("levels").GetProperty("0").GetProperty("connIdle").GetInt32() ==
         XrayConfigBuilder.IdleSeconds && XrayConfigBuilder.IdleSeconds <= 60,
         "End idle Xray flows early to narrow the UDP flow reuse window");
@@ -313,6 +322,23 @@ Check(XrayPayload.Version == "26.11.9" && XrayPayload.Files.Count == 2 &&
     XrayPayload.Files.ContainsKey("xray.exe") && XrayPayload.Files.ContainsKey("wintun.dll") &&
     XrayPayload.Files.Values.All(hash => hash.Length == 64 && hash.All(char.IsAsciiHexDigit)),
     "Pin the bundled Xray-core and Wintun binaries by SHA-256");
+using (var full = JsonDocument.Parse(XrayConfigBuilder.Build(tlsNode, SplitMode.Full, paths, Guid.NewGuid(),
+    _ => throw new Exception("Full mode must not inspect saved paths"))))
+{
+    var root = full.RootElement;
+    var tun = root.GetProperty("inbounds")[0].GetProperty("settings");
+    var rules = root.GetProperty("routing").GetProperty("rules");
+    Check(!rules.EnumerateArray().Any(r => r.TryGetProperty("process", out _)) &&
+        rules[3].GetProperty("outboundTag").GetString() == "proxy" &&
+        tun.GetProperty("autoSystemRoutingTable").GetArrayLength() == 2, "Full Xray tunnels every app");
+    var dns = root.GetProperty("outbounds")[2];
+    Check(tun.GetProperty("dns").GetArrayLength() == 2 &&
+        tun.GetProperty("autoSystemWfpBlockLeak")[0].GetString() == "dns" &&
+        rules[1].GetProperty("port").GetInt32() == 53 && rules[1].GetProperty("outboundTag").GetString() == "dns" &&
+        dns.GetProperty("settings").GetProperty("rewriteNetwork").GetString() == "tcp" &&
+        dns.GetProperty("streamSettings").GetProperty("sockopt").GetProperty("dialerProxy").GetString() == "proxy",
+        "Full Xray routes DNS through the VPN even with TCP-only proxies");
+}
 string excludeJson = XrayConfigBuilder.Build(tlsNode, SplitMode.Exclude, [], Guid.NewGuid());
 using (var document = JsonDocument.Parse(excludeJson))
 {
@@ -365,6 +391,7 @@ using (var probeConfig = JsonDocument.Parse(XrayConfigBuilder.BuildHandshake(rou
 if (args is ["--xray", var executable])
 {
     await XrayHandshakeTests.Run(executable, Check);
+    foreach (var mode in new[] { SplitMode.Include, SplitMode.Exclude, SplitMode.Full })
     foreach (var node in new[] { realityNode, tlsNode, grpcNode, wsNode, vmessNode, trojanNode, ssNode, upgradeNode, xhttpNode,
         headerNode, hyNode, masqueNode, httpNode, socksNode, wgNode, vmUri, kcpNode, roundTrip, grouped.Servers[1], validatedSs2022, extraNode })
     {
@@ -374,10 +401,10 @@ if (args is ["--xray", var executable])
             ArgumentList = { "run", "-test", "-format", "json", "-c", "stdin:" }
         };
         using var process = System.Diagnostics.Process.Start(start)!;
-        process.StandardInput.Write(XrayConfigBuilder.Build(node, SplitMode.Include, [gameFolder], Guid.NewGuid()));
+        process.StandardInput.Write(XrayConfigBuilder.Build(node, mode, [gameFolder], Guid.NewGuid()));
         process.StandardInput.Close();
         if (!process.WaitForExit(20000)) process.Kill(entireProcessTree: true);
-        Check(process.HasExited && process.ExitCode == 0, $"Xray accepts {node.Protocol} {node.Network} {node.Security}");
+        Check(process.HasExited && process.ExitCode == 0, $"Xray accepts {mode} {node.Protocol} {node.Network} {node.Security}");
     }
 }
 
@@ -463,6 +490,12 @@ try
     Check(reloaded.Profiles[2].Id == xrayProfile.Id && reloaded.Profiles[2].Engine == ProfileEngine.Xray &&
         reloaded.Profiles[2].ProtectedConfig == xrayProfile.ProtectedConfig,
         "Persist the Xray engine type and protected profile payload");
+    settings.XrayRouting!.Mode = profile.Mode = SplitMode.Full;
+    store.Save(settings);
+    var fullSettings = store.Load();
+    Check(fullSettings.XrayRouting is { Mode: SplitMode.Full } fullRouting && fullRouting.Paths.Single() == gameFolder &&
+        fullSettings.Profiles[0].Mode == SplitMode.Full && fullSettings.Profiles[0].Paths.SequenceEqual(paths),
+        "Both engines retain their split lists when saving whole-system mode");
     settings.LightTheme = true;
     store.Save(settings);
     File.WriteAllText(settingsPath, "{broken");

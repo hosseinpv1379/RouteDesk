@@ -108,10 +108,37 @@ public sealed class WireGuardConfig
 
     public string Render(SplitMode mode, IReadOnlyList<string> paths)
     {
+        if (mode == SplitMode.Full) return RenderFull();
         if (mode == SplitMode.Include && paths.Count == 0) throw new ConfigException("NoPaths");
         if (paths.Any(path => !ValidPath(path))) throw new ConfigException("BadPath");
         var field = mode == SplitMode.Include ? "AllowedApps" : "DisallowedApps";
         return RenderInternal(paths.Count == 0 ? null : $"#@ws:{field} = {string.Join(", ", paths)}");
+    }
+
+    private string RenderFull()
+    {
+        var families = InterfaceAddresses.Select(ip => ip.AddressFamily).Distinct().ToArray();
+        // Never guess which of several peers should become the internet gateway.
+        if (peers.Count > 1)
+        {
+            if (families.Any(f => !routes.Any(r => r.Allowed && r.Network.PrefixLength == 0 &&
+                r.Network.BaseAddress.AddressFamily == f)) || routes.Any(r => !r.Allowed))
+                throw new ConfigException("FullNeedsGateway");
+            return Render();
+        }
+
+        string defaults = string.Join(", ", families.Select(f => f == AddressFamily.InterNetwork ? "0.0.0.0/0" : "::/0"));
+        List<string> lines = ["[Interface]", .. interfaceLines, "", "[Peer]"];
+        foreach (string line in peers[0])
+        {
+            string key = (line.StartsWith("#@ws:", StringComparison.OrdinalIgnoreCase) ? line[5..] : line)
+                .Split('=', 2)[0].Trim();
+            if (key.Equals("AllowedIPs", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("DisallowedIPs", StringComparison.OrdinalIgnoreCase)) continue;
+            lines.Add(line);
+        }
+        lines.Add("AllowedIPs = " + defaults);
+        return string.Join("\r\n", lines) + "\r\n";
     }
 
     public static bool ValidPath(string path) =>

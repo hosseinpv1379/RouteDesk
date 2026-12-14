@@ -320,6 +320,7 @@ internal sealed partial class MainViewModel
         var client = RequireCli();
         var parsed = WireGuardConfig.Parse(Unprotect(profile.ProtectedConfig));
         var config = parsed.Render(profile.Mode, profile.Paths);
+        if (profile.Mode == SplitMode.Full) parsed = WireGuardConfig.Parse(config);
         SetStatus(await client.Status());
         if (!Status.Offline) throw new WireSockException("CheckOrDisconnect");
         var (endpointAddress, beforeProbe) = await ProbeEndpoint(parsed.EndpointHost, attempts: 3, timeoutMilliseconds: 500);
@@ -342,7 +343,7 @@ internal sealed partial class MainViewModel
             var fallback = Settings.Profiles.First(candidate => candidate.Id == fallbackId &&
                 candidate.Engine == ProfileEngine.WireGuard);
             var fallbackConfig = WireGuardConfig.Parse(Unprotect(fallback.ProtectedConfig))
-                .Render(fallback.Mode, fallback.Paths);
+                .Render(profile.Mode == SplitMode.Full ? SplitMode.Full : fallback.Mode, fallback.Paths);
             fallbackDirectory = Path.Combine(dataDirectory, $"Tunnel-{Guid.NewGuid():N}");
             Directory.CreateDirectory(fallbackDirectory);
             fallbackPath = Path.Combine(fallbackDirectory, fallback.WireSockName + ".conf");

@@ -335,7 +335,10 @@ internal sealed partial class MainWindow : Window
         Metric(metrics, 0, "\uE8A5", "Active", (vm.XrayActive ? vm.ActiveXrayName : vm.Selected?.Name) ?? L("NoProfile"));
         external = Metric(metrics, 1, "\uE774", "External", L("UnknownMetric"));
         external.FlowDirection = FlowDirection.LeftToRight;
-        Metric(metrics, 2, "\uE968", "Count", (vm.XrayActive ? vm.XrayRoutes.Paths.Count : vm.Selected?.Paths.Count ?? 0).ToString());
+        if ((vm.XrayActive ? vm.XrayRoutes.Mode : vm.Selected?.Mode) == SplitMode.Full)
+            Metric(metrics, 2, "\uE968", "RoutingMode", L("FullShort"));
+        else
+            Metric(metrics, 2, "\uE968", "Count", (vm.XrayActive ? vm.XrayRoutes.Paths.Count : vm.Selected?.Paths.Count ?? 0).ToString());
         body.Children.Add(metrics);
         if (!vm.XrayActive) AddTelemetry();
         AddSessionHistory();
@@ -582,8 +585,36 @@ internal sealed partial class MainWindow : Window
         });
     }
 
+    private void RoutingChoices(StackPanel card, SplitMode mode, bool xray)
+    {
+        Heading(card, "RoutingMode");
+        var options = Choices([L("IncludeShort"), L("ExcludeShort"), L("FullShort")], (int)mode,
+            pick => Act(() => xray ? vm.SetXrayMode((SplitMode)pick) : vm.SetMode((SplitMode)pick)));
+        options.IsEnabled = vm.Status.Offline && !vm.Busy;
+        card.Children.Add(options);
+        Paragraph(card, L(mode switch
+        {
+            SplitMode.Include => xray ? "XrayInclude" : "Include",
+            SplitMode.Exclude => "Exclude",
+            _ => xray ? "XrayFull" : "WireGuardFull"
+        }));
+        if (!vm.Status.Offline) Paragraph(card, L("DisconnectForMode"));
+    }
+
     private void GamesAndApps()
     {
+        var card = Card();
+        if (vm.Selected is not { } profile)
+        {
+            card.Children.Add(EmptyState("\uE968", "NoProfile", "GetStarted"));
+            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
+            return;
+        }
+        Heading(card, "SelectedGameProfileRoutes");
+        Paragraph(card, L("EngineWireGuard"));
+        RoutingChoices(card, profile.Mode, false);
+        if (profile.Mode == SplitMode.Full) return;
+
         InstalledGame[] detected = [];
         var discovery = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         Paragraph(discovery, L("GameDetectionNote"));
@@ -600,19 +631,6 @@ internal sealed partial class MainWindow : Window
         search.TextChanged += (_, _) => RenderGames(gameList, scanStatus, search.Text, detected);
         _ = LoadInstalledGames(gameList, scanStatus, "", games => { detected = games; vm.CacheInstalledGames(games); });
 
-        var card = Card();
-        if (vm.Selected is not { } profile)
-        {
-            card.Children.Add(EmptyState("\uE968", "NoProfile", "GetStarted"));
-            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
-            return;
-        }
-        Heading(card, "SelectedGameProfileRoutes");
-        Paragraph(card, L("EngineWireGuard"));
-        Heading(card, "RoutingMode");
-        card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)profile.Mode,
-            pick => Act(() => vm.SetMode((SplitMode)pick))));
-        Paragraph(card, L(profile.Mode == SplitMode.Include ? "Include" : "Exclude"));
         var routes = Card();
         Heading(routes, "Count");
         routes.Children.Add(Row(MakeButton("ScanSystem", PickDetected, true), MakeButton("AddApp", PickApps),

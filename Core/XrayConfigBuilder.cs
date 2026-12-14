@@ -70,6 +70,7 @@ public static class XrayConfigBuilder
         var proxy = ServerOutbound(profile);
         if (mode == SplitMode.Include && paths.Count == 0) throw new ConfigException("NoPaths");
 
+        if (mode == SplitMode.Full) paths = [];
         var processPaths = new List<string>();
         foreach (string path in paths)
         {
@@ -79,12 +80,39 @@ public static class XrayConfigBuilder
         }
 
         string adapterName = $"RouteDeskXray-{adapterId:N}";
+        var tun = new JsonObject
+        {
+            ["name"] = adapterName,
+            ["desc"] = "vipnetworkvpn Xray",
+            ["guid"] = adapterId.ToString("D"),
+            ["mtu"] = 1500,
+            ["gateway"] = StringArray("198.18.0.1/16", "fdfe:dcba:9876::1/64"),
+            ["autoSystemRoutingTable"] = StringArray("0.0.0.0/0", "::/0"),
+            ["autoOutboundsInterface"] = "auto",
+            ["autoSystemWfpBlockLeak"] = StringArray("misconfigtun")
+        };
+        var outbounds = JsonArrayOf(proxy, new JsonObject { ["tag"] = "direct", ["protocol"] = "freedom" });
         var rules = new List<JsonNode?>
         {
-            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LoopbackAddresses), ["outboundTag"] = "direct" },
-            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["port"] = 53, ["network"] = "tcp,udp", ["outboundTag"] = "dns" },
-            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LanAddresses), ["outboundTag"] = "direct" }
+            new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LoopbackAddresses), ["outboundTag"] = "direct" }
         };
+
+        // Windows resolves names in a shared service. In Include mode keep the existing
+        // resolvers reachable even if the proxy is down. App-owned DNS follows its process.
+        if (mode != SplitMode.Include)
+        {
+            tun["dns"] = StringArray("1.1.1.1", "2606:4700:4700::1111");
+            tun["autoSystemWfpBlockLeak"] = StringArray("dns", "misconfigtun");
+            rules.Add(new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["port"] = 53, ["network"] = "tcp,udp", ["outboundTag"] = "dns" });
+            outbounds.Add(new JsonObject
+            {
+                ["tag"] = "dns",
+                ["protocol"] = "dns",
+                ["settings"] = new JsonObject { ["rewriteAddress"] = "1.1.1.1", ["rewritePort"] = 53, ["rewriteNetwork"] = "tcp" },
+                ["streamSettings"] = new JsonObject { ["sockopt"] = new JsonObject { ["dialerProxy"] = "proxy" } }
+            });
+        }
+        rules.Add(new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LanAddresses), ["outboundTag"] = "direct" });
 
         if (processPaths.Count > 0)
             rules.Add(new JsonObject
@@ -112,31 +140,9 @@ public static class XrayConfigBuilder
                 {
                     ["tag"] = "tun-in",
                     ["protocol"] = "tun",
-                    ["settings"] = new JsonObject
-                    {
-                        ["name"] = adapterName,
-                        ["desc"] = "vipnetworkvpn Xray",
-                        ["guid"] = adapterId.ToString("D"),
-                        ["mtu"] = 1500,
-                        ["gateway"] = StringArray("198.18.0.1/16", "fdfe:dcba:9876::1/64"),
-                        ["dns"] = StringArray("1.1.1.1", "2606:4700:4700::1111"),
-                        ["autoSystemRoutingTable"] = StringArray("0.0.0.0/0", "::/0"),
-                        ["autoOutboundsInterface"] = "auto",
-                        ["autoSystemWfpBlockLeak"] = StringArray("dns", "misconfigtun")
-                    }
+                    ["settings"] = tun
                 }),
-            ["outbounds"] = JsonArrayOf(
-                proxy,
-                new JsonObject { ["tag"] = "direct", ["protocol"] = "freedom" },
-                new JsonObject
-                {
-                    ["tag"] = "dns",
-                    ["protocol"] = "dns",
-                    ["settings"] = new JsonObject { ["rewriteAddress"] = "1.1.1.1", ["rewritePort"] = 53 },
-                    ["streamSettings"] = new JsonObject { ["sockopt"] = new JsonObject { ["dialerProxy"] = "proxy" } }
-                },
-                new JsonObject { ["tag"] = "block", ["protocol"] = "blackhole" }
-            ),
+            ["outbounds"] = outbounds,
             ["routing"] = new JsonObject { ["domainStrategy"] = "AsIs", ["rules"] = JsonArrayOf(rules.ToArray()) }
         };
 

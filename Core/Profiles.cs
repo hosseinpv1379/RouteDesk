@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace RouteDesk.Core;
 
-public enum SplitMode { Include, Exclude }
+public enum SplitMode { Include, Exclude, Full }
 public enum ProfileEngine { WireGuard, Xray }
 
 public sealed class Profile

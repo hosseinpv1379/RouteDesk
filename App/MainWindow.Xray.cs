@@ -89,7 +89,7 @@ internal sealed partial class MainWindow
             : string.Format(CultureInfo.CurrentCulture, L("XraySelectedServer"), name);
         xrayHint.Text = !vm.XrayReady ? L("XrayMissing") : vm.XrayActive ? L("XrayReconnectNote")
             : !vm.Status.Offline ? L(vm.Status.State == RouteDesk.WireSock.TunnelState.Connected ? "XrayWireGuardActive" : "CheckOrDisconnect")
-            : vm.SelectedXray is null ? "" : NeedsXrayRoutes ? L("XrayChooseApps") : L(vm.XrayRoutes.Mode == SplitMode.Include ? "Include" : "Exclude");
+            : vm.SelectedXray is null ? "" : NeedsXrayRoutes ? L("XrayChooseApps") : L(vm.XrayRoutes.Mode switch { SplitMode.Include => "XrayInclude", SplitMode.Exclude => "Exclude", _ => "FullShort" });
         xrayHint.Visibility = xrayHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -399,9 +399,8 @@ internal sealed partial class MainWindow
         var routes = vm.XrayRoutes;
         var card = Card();
         Paragraph(card, L("XrayAppsNote"));
-        card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)routes.Mode,
-            pick => Act(() => vm.SetXrayMode((SplitMode)pick))));
-        Paragraph(card, L(routes.Mode == SplitMode.Include ? "Include" : "Exclude"));
+        RoutingChoices(card, routes.Mode, true);
+        if (routes.Mode == SplitMode.Full) return;
         card.Children.Add(Row(MakeButton("ScanSystem", PickDetected, true), MakeButton("AddApp", PickApps),
             MakeButton("AddFolder", PickFolder), MakeButton("Running", PickRunning)));
         Paragraph(card, L("Drop"));
