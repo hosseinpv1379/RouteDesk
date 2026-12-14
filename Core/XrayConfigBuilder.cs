@@ -104,7 +104,7 @@ public static class XrayConfigBuilder
             tun["dns"] = StringArray("1.1.1.1", "2606:4700:4700::1111");
             tun["autoSystemWfpBlockLeak"] = StringArray("dns", "misconfigtun");
             rules.Add(new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["port"] = 53, ["network"] = "tcp,udp", ["outboundTag"] = "dns" });
-            outbounds.Add(new JsonObject
+            outbounds.Add((JsonNode)new JsonObject
             {
                 ["tag"] = "dns",
                 ["protocol"] = "dns",
