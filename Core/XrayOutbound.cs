@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace RouteDesk.Core;
 
@@ -46,7 +47,7 @@ internal static class XrayOutbound
                         endpoints.GetArrayLength() > 1)
                     {
                         Validate(outbound);
-                        var copy = JsonSerializer.SerializeToNode(outbound)!.AsObject();
+                        var copy = JsonSerializer.SerializeToNode(outbound, XrayJsonContext.Default.JsonElement)!.AsObject();
                         var options = copy["settings"]!.AsObject();
                         options.Remove(key);
                         int overhead = System.Text.Encoding.UTF8.GetByteCount(copy.ToJsonString());
@@ -56,8 +57,8 @@ internal static class XrayOutbound
                             // Bound amplification when many endpoints share large transport settings.
                             expandedBytes += overhead;
                             if (expandedBytes > XraySubscriptionParser.MaxBytes) throw new ConfigException("BadSubscription");
-                            options[key] = new JsonArray(JsonSerializer.SerializeToNode(endpoint));
-                            Append(JsonSerializer.SerializeToElement(copy), title);
+                            options[key] = new JsonArray(JsonSerializer.SerializeToNode(endpoint, XrayJsonContext.Default.JsonElement));
+                            Append(JsonSerializer.SerializeToElement(copy, XrayJsonContext.Default.JsonObject), title);
                         }
                         return;
                     }
@@ -120,7 +121,7 @@ internal static class XrayOutbound
             if (!outbound.TryGetProperty(key, out var value) || value.ValueKind == JsonValueKind.Null) continue;
             if (value.ValueKind != JsonValueKind.Object) throw new ConfigException("BadXrayLink");
             Validate(value);
-            proxy[key] = JsonSerializer.SerializeToNode(value);
+            proxy[key] = JsonSerializer.SerializeToNode(value, XrayJsonContext.Default.JsonElement);
         }
         string? tag = Field(outbound, "tag");
         string label = string.IsNullOrWhiteSpace(title) ? tag ?? protocol :
@@ -128,7 +129,7 @@ internal static class XrayOutbound
         var stream = outbound.TryGetProperty("streamSettings", out var transport) ? transport : default;
         return new XrayLinkConfig
         {
-            Name = XrayLink.ReadName(label), Protocol = kind, Outbound = JsonSerializer.SerializeToElement(proxy),
+            Name = XrayLink.ReadName(label), Protocol = kind, Outbound = JsonSerializer.SerializeToElement(proxy, XrayJsonContext.Default.JsonObject),
             Network = Field(stream, "network") ?? "raw",
             Security = Field(stream, "security") switch
             {
@@ -162,3 +163,9 @@ internal static class XrayOutbound
         return JsonNode.Parse(normalized.Outbound!.Value.GetRawText())!.AsObject();
     }
 }
+
+[JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(JsonObject))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(int[]))]
+internal partial class XrayJsonContext : JsonSerializerContext;

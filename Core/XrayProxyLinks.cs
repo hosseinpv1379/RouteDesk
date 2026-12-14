@@ -42,7 +42,7 @@ public static partial class XrayLink
             stream["security"] = "tls";
             stream["tlsSettings"] = new JsonObject { ["serverName"] = NormalizeHost(Option("sni") ?? parts.Host) };
             if (Option("alpn") is { Length: > 0 } alpn)
-                stream["tlsSettings"]!["alpn"] = JsonSerializer.SerializeToNode(ParseAlpn(alpn));
+                stream["tlsSettings"]!["alpn"] = JsonSerializer.SerializeToNode(ParseAlpn(alpn), XrayJsonContext.Default.StringArray);
         }
         if (protocol == "hysteria")
         {
@@ -52,10 +52,12 @@ public static partial class XrayLink
             if (Option("obfs") is { Length: > 0 } obfs)
             {
                 if (obfs != "salamander") throw new ConfigException("UnsupportedXrayTransport");
-                stream["finalmask"] = JsonSerializer.SerializeToNode(new
+                var mask = new JsonObject
                 {
-                    udp = new[] { new { type = obfs, settings = new { password = ValidSecret(Option("obfs-password") ?? "") } } }
-                });
+                    ["type"] = obfs,
+                    ["settings"] = new JsonObject { ["password"] = ValidSecret(Option("obfs-password") ?? "") }
+                };
+                stream["finalmask"] = new JsonObject { ["udp"] = new JsonArray(mask) };
             }
         }
         else if (protocol == "wireguard")
@@ -77,13 +79,13 @@ public static partial class XrayLink
                 ["secretKey"] = Key(parts.UserInfo), ["peers"] = new JsonArray(peer), ["noKernelTun"] = true
             };
             if (Option("address") is { Length: > 0 } addresses)
-                settings["address"] = JsonSerializer.SerializeToNode(addresses.Split(',', StringSplitOptions.TrimEntries));
+                settings["address"] = JsonSerializer.SerializeToNode(addresses.Split(',', StringSplitOptions.TrimEntries), XrayJsonContext.Default.StringArray);
             if (int.TryParse(Option("mtu"), out int mtu)) settings["mtu"] = mtu;
             if (Option("reserved") is { Length: > 0 } reserved)
             {
                 var bytes = reserved.Split(',');
                 if (bytes.Length != 3 || bytes.Any(b => !byte.TryParse(b, out _))) throw new ConfigException("BadXrayLink");
-                settings["reserved"] = JsonSerializer.SerializeToNode(bytes.Select(int.Parse).ToArray());
+                settings["reserved"] = JsonSerializer.SerializeToNode(bytes.Select(int.Parse).ToArray(), XrayJsonContext.Default.Int32Array);
             }
         }
         else
@@ -106,6 +108,6 @@ public static partial class XrayLink
             }
         }
         var outbound = new JsonObject { ["protocol"] = protocol, ["settings"] = settings, ["streamSettings"] = stream };
-        return XrayOutbound.FromElement(JsonSerializer.SerializeToElement(outbound), parts.Name);
+        return XrayOutbound.FromElement(JsonSerializer.SerializeToElement(outbound, XrayJsonContext.Default.JsonObject), parts.Name);
     }
 }

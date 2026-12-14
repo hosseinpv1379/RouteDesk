@@ -147,16 +147,16 @@ public static class XrayConfigBuilder
     public static string BuildHandshake(XrayLinkConfig profile, int port, string destination)
     {
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
-        return JsonSerializer.Serialize(new
+        return new JsonObject
         {
-            log = new { loglevel = "none", access = "none" },
-            inbounds = new[] { new
+            ["log"] = new JsonObject { ["loglevel"] = "none", ["access"] = "none" },
+            ["inbounds"] = JsonArrayOf(new JsonObject
             {
-                listen = "127.0.0.1", port, protocol = "dokodemo-door",
-                settings = new { address = destination, port = 443, network = "tcp" }
-            } },
-            outbounds = new[] { ServerOutbound(profile) }
-        });
+                ["listen"] = "127.0.0.1", ["port"] = port, ["protocol"] = "dokodemo-door",
+                ["settings"] = new JsonObject { ["address"] = destination, ["port"] = 443, ["network"] = "tcp" }
+            }),
+            ["outbounds"] = JsonArrayOf(ServerOutbound(profile))
+        }.ToJsonString();
     }
 
     private static JsonObject ServerOutbound(XrayLinkConfig profile)
@@ -273,7 +273,7 @@ public static class XrayConfigBuilder
                 stream["xhttpSettings"] = new JsonObject
                 {
                     ["path"] = profile.Path ?? "/", ["host"] = profile.Host, ["mode"] = profile.Mode ?? "auto",
-                    ["extra"] = profile.XhttpExtra is { } extra ? JsonSerializer.SerializeToNode(extra) : null
+                    ["extra"] = profile.XhttpExtra is { } extra ? JsonSerializer.SerializeToNode(extra, XrayJsonContext.Default.JsonElement) : null
                 };
                 break;
             case "grpc":
