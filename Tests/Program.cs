@@ -1,3 +1,4 @@
+using RouteDesk.App;
 using RouteDesk.Core;
 using RouteDesk.WireSock;
 using System.Net;
@@ -625,12 +626,40 @@ catch (WireSockException e) when (e.Message == "CliHelpUnsupported") { rejectedL
 Check(rejectedLock && legacyCliRunner.Commands.Count == 1,
     "Reject network lock before running any unadvertised command");
 
+ConnectionControl Control(bool preferXray, TunnelState state, bool xrayActive = false, bool busy = false,
+    bool ready = true, bool selected = true, bool needsApps = false, bool installed = true, bool canDisconnect = true)
+    => ConnectionControl.Resolve(preferXray, xrayActive, state, busy, canDisconnect, installed, ready, selected, needsApps);
+
+foreach (bool xr in new[] { false, true })
+{
+    const TunnelState offline = TunnelState.Disconnected;
+    string name = xr ? "Xray" : "WireGuard";
+    Check(Control(xr, offline) == new ConnectionControl(xr, "Connect", true), $"Connect selected {name} server");
+    Check(Control(!xr, TunnelState.Connected, xr, selected: false) == new ConnectionControl(xr, "Disconnect", true),
+        $"Keep {name} disconnect available on the other page");
+    Check(Enum.GetValues<TunnelState>().All(state => !Control(xr, state, busy: true).Enabled),
+        $"Prevent duplicate {name} operations");
+    Check(Control(xr, offline, selected: false).Action == (xr ? "ImportXrayLinks" : "ChooseProfile"),
+        $"First-run {name} selection");
+    Check(Control(xr, offline, needsApps: true).Action == "ChooseRoutes", $"Request missing {name} routes");
+    Check(Control(xr, TunnelState.Unknown).Action == "Check" && Control(xr, offline, ready: false).Action == "Check",
+        $"Recheck unavailable {name} connection");
+    Check(!Control(xr, TunnelState.Disconnecting, xr).Enabled &&
+        !Control(xr, TunnelState.Connected, xr, canDisconnect: false).Enabled, $"Disable unavailable {name} disconnect");
+}
+Check(Control(false, TunnelState.Unknown, true) == new ConnectionControl(true, "Disconnect", true),
+    "Allow stopping Xray during a temporary adapter query failure");
+Check(Control(false, TunnelState.Unknown, installed: false).Action == "MissingEngine", "Guide WireGuard setup");
+Check(new[] { "Connect", "Disconnect", "ChooseRoutes", "ChooseProfile", "ImportXrayLinks", "Check",
+    "MissingEngine", "Connecting", "Disconnecting", "Reconnecting" }.All(key =>
+    Labels.Render(key, true) != key && !string.IsNullOrEmpty(Labels.Render(key, false))), "Localize connection actions");
+
 var connectionAdapter = new FakeTunnelAdapter();
 var stateMachine = new TunnelConnectionStateMachine();
 var phases = new List<TunnelConnectionPhase>();
 stateMachine.Changed += phases.Add;
-await stateMachine.Connect(connectionAdapter, "RouteDesk_test", networkLock: false, virtualAdapter: true);
-Check(stateMachine.Phase == TunnelConnectionPhase.Connected &&
+var confirmedOnline = await stateMachine.Connect(connectionAdapter, "RouteDesk_test", networkLock: false, virtualAdapter: true);
+Check(confirmedOnline.State == TunnelState.Connected && stateMachine.Phase == TunnelConnectionPhase.Connected &&
     phases.SequenceEqual([TunnelConnectionPhase.Connecting, TunnelConnectionPhase.Connected]),
     "Confirm connected only after the adapter reports a connected status");
 stateMachine.Observe(new(TunnelState.Connecting));
@@ -638,10 +667,18 @@ Check(stateMachine.Phase == TunnelConnectionPhase.Reconnecting, "Move an active 
 stateMachine.Observe(new(TunnelState.Error));
 Check(stateMachine.Phase == TunnelConnectionPhase.Error, "Reflect an adapter-reported error state");
 stateMachine.Observe(new(TunnelState.Connected));
-await stateMachine.Disconnect(connectionAdapter);
-Check(stateMachine.Phase == TunnelConnectionPhase.Disconnected &&
+var confirmedOffline = await stateMachine.Disconnect(connectionAdapter);
+Check(confirmedOffline.Offline && stateMachine.Phase == TunnelConnectionPhase.Disconnected &&
     phases.TakeLast(2).SequenceEqual([TunnelConnectionPhase.Disconnecting, TunnelConnectionPhase.Disconnected]),
     "Complete disconnect through the adapter");
+
+var stuckAdapter = new FakeTunnelAdapter(disconnectResult: TunnelState.Connected);
+bool failedStop = false;
+try { await stateMachine.Disconnect(stuckAdapter); }
+catch (WireSockException e) when (e.Message == "DisconnectFailed") { failedStop = true; }
+Check(failedStop && stateMachine.Phase == TunnelConnectionPhase.Error, "Reject an unconfirmed disconnect");
+stateMachine.Observe(await stuckAdapter.Status());
+Check(stateMachine.Phase == TunnelConnectionPhase.Connected, "Recover a still-connected tunnel after disconnect failure");
 
 var incompleteAdapter = new FakeTunnelAdapter(connectResult: TunnelState.Connecting);
 var failedConnection = new TunnelConnectionStateMachine();
@@ -840,7 +877,7 @@ sealed class FakeRunner(string? help = null, int helpExitCode = 0) : IProcessRun
     }
 }
 
-sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected) : ITunnelAdapter
+sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected, TunnelState disconnectResult = TunnelState.Disconnected) : ITunnelAdapter
 {
     private TunnelStatus status = new(TunnelState.Disconnected);
     public Task<TunnelStatus> Status() => Task.FromResult(status);
@@ -851,7 +888,7 @@ sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected
     }
     public Task Disconnect()
     {
-        status = new(TunnelState.Disconnected);
+        status = new(disconnectResult);
         return Task.CompletedTask;
     }
 }

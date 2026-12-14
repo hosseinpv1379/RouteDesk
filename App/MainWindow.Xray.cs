@@ -7,20 +7,17 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Shapes;
 using RouteDesk.Core;
 using RouteDesk.WireSock;
 
 namespace RouteDesk.App;
 
-// The Xray tab has its own servers, subscriptions, app list and connect button, separate from WireGuard.
+// The Xray tab has its own servers, subscriptions, app list, separate from WireGuard.
 internal sealed partial class MainWindow
 {
     private bool XrayPage => page is "Xray" or "XrayApps" or "Subscriptions";
 
     private bool NeedsXrayRoutes => vm.XrayRoutes is { Mode: SplitMode.Include, Paths.Count: 0 };
-
-    private bool XrayCanConnect => !vm.Busy && vm.XrayReady && vm.Status.Offline && vm.SelectedXray is not null && !NeedsXrayRoutes;
 
     /// <summary>Routes picked in the app pickers go to the list of the page they were opened from.</summary>
     private Task AddRoutes(IReadOnlyList<string> paths) => XrayPage ? vm.AddXrayPaths(paths) : vm.AddPaths(paths);
@@ -41,71 +38,6 @@ internal sealed partial class MainWindow
             case "XrayApps": XrayRoutesCard(); break;
             default: XrayServers(); break;
         }
-    }
-
-    private string XrayActionKey => vm.XrayActive ? "Disconnect" :
-        vm.SelectedXray is null ? "ImportXrayLinks" : NeedsXrayRoutes ? "ChooseRoutes" : "Connect";
-
-    private void XrayStatusBar(DockPanel area)
-    {
-        var strip = new DockPanel { Margin = new Thickness(22, 10, 16, 10) };
-        connectionAction = MakeButton("Connect", XrayPrimaryAction, true);
-        connectionAction.MinWidth = 142;
-        connectionAction.MinHeight = 44;
-        DockPanel.SetDock(connectionAction, Dock.Right);
-        strip.Children.Add(connectionAction);
-        var check = ToolbarIcon("Check", "\uE72C", () => Act(vm.Recheck));
-        DockPanel.SetDock(check, Dock.Right);
-        strip.Children.Add(check);
-        var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-        var line = new DockPanel();
-        statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 0, 9, 0) };
-        line.Children.Add(statusDot);
-        state = Text("", 16, ink, FontWeights.SemiBold);
-        AutomationProperties.SetLiveSetting(state, AutomationLiveSetting.Polite);
-        line.Children.Add(state);
-        xrayServer = Text("", 14, muted);
-        xrayServer.VerticalAlignment = VerticalAlignment.Center;
-        xrayServer.TextWrapping = TextWrapping.NoWrap;
-        xrayServer.TextTrimming = TextTrimming.CharacterEllipsis;
-        xrayServer.Margin = new Thickness(14, 0, 0, 0);
-        line.Children.Add(xrayServer);
-        details.Children.Add(line);
-        xrayHint = Text("", 13, muted);
-        details.Children.Add(xrayHint);
-        strip.Children.Add(details);
-        var bar = new Border { Background = theme.Panel, BorderBrush = theme.Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = strip };
-        DockPanel.SetDock(bar, Dock.Bottom);
-        area.Children.Add(bar);
-    }
-
-    private TextBlock? xrayServer, xrayHint;
-
-    private void UpdateXrayDetails()
-    {
-        if (xrayServer is null || xrayHint is null) return;
-        string? name = vm.ActiveXrayName ?? vm.SelectedXray?.Name;
-        xrayServer.Text = name is null ? L("XrayNoServer")
-            : string.Format(CultureInfo.CurrentCulture, L("XraySelectedServer"), name);
-        xrayHint.Text = !vm.XrayReady ? L("XrayMissing") : vm.XrayActive ? L("XrayReconnectNote")
-            : !vm.Status.Offline ? L(vm.Status.State == RouteDesk.WireSock.TunnelState.Connected ? "XrayWireGuardActive" : "CheckOrDisconnect")
-            : vm.SelectedXray is null ? "" : NeedsXrayRoutes ? L("XrayChooseApps") : L(vm.XrayRoutes.Mode switch { SplitMode.Include => "XrayInclude", SplitMode.Exclude => "Exclude", _ => "FullShort" });
-        if (vm.XrayActive && vm.XrayRate is { } rate)
-        {
-            var total = vm.XrayTotal;
-            xrayHint.Text = $"{L("TunTraffic")}   ↓ {Speed(rate.DownloadBits)}    ↑ {Speed(rate.UploadBits)}    ∑ {Bytes(total.Received + total.Sent)}";
-        }
-        xrayHint.ToolTip = vm.XrayActive ? L("TunScope") : null;
-        xrayHint.Visibility = xrayHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private Task XrayPrimaryAction()
-    {
-        if (vm.XrayActive) return Act(vm.Disconnect, rebuild: page != "Xray");
-        if (!vm.Status.Offline) return Task.CompletedTask;
-        if (vm.SelectedXray is null) return ImportXrayLinks();
-        if (NeedsXrayRoutes) return page == "XrayApps" ? PickApps() : Navigate("XrayApps");
-        return XrayCanConnect ? ConnectXrayWithConsent() : Task.CompletedTask;
     }
 
     private async Task ConnectXrayWithConsent()

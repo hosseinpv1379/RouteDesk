@@ -27,6 +27,7 @@ internal sealed partial class MainViewModel
     private readonly TunnelConnectionStateMachine connectionState = new();
     private bool polling;
     private bool reconnectingAutomatically;
+    private long manualConnectionVersion;
     private bool gameMonitorBusy;
     private InstalledGame[] installedGames = [];
     private Guid? gameManagedProfileId;
@@ -35,8 +36,20 @@ internal sealed partial class MainViewModel
     private XrayTunnel? xray;
     private long operationVersion;
 
+    private static void CleanTunnelDirectory(string directory)
+    {
+        try { Directory.Delete(directory, recursive: true); }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The engine may still hold a file open. Startup retries all Tunnel-{guid} folders.
+            Log.Warning("Temporary tunnel files could not be removed. Will retry at next startup");
+        }
+    }
+
     public MainViewModel(string dataDirectory)
     {
+        connectionState.Changed += _ => Changed?.Invoke();
         this.dataDirectory = dataDirectory;
         logDirectory = Path.Combine(dataDirectory, "logs");
         Directory.CreateDirectory(dataDirectory);
@@ -48,7 +61,7 @@ internal sealed partial class MainViewModel
         foreach (var folder in Directory.EnumerateDirectories(dataDirectory, "Tunnel-*"))
         {
             if (Guid.TryParseExact(Path.GetFileName(folder)[7..], "N", out _))
-                Directory.Delete(folder, recursive: true);
+                CleanTunnelDirectory(folder);
         }
         foreach (var folder in Directory.EnumerateDirectories(dataDirectory, "Update-*"))
         {
@@ -96,13 +109,15 @@ internal sealed partial class MainViewModel
     };
     public bool XrayReady => XrayArchitectureSupported && XrayTunnel.Installed;
     public bool XrayActive => xray is not null;
-    public string? ActiveXrayName => XrayActive ? activeSession?.ProfileName : null;
+    public string? ActiveProfileName => activeSession?.ProfileName ?? MeasuredProfile;
+    public string? ActiveXrayName => XrayActive ? ActiveProfileName : null;
+    public string? ConnectionOperation { get; private set; }
     /// <summary>A disconnect is possible when either engine reports an active tunnel.</summary>
-    public bool CanControlTunnel => Ready || XrayActive;
+    public bool CanControlTunnel => XrayActive || cli?.Capabilities.Disconnect == true;
     public bool XrayArchitectureSupported => OperatingSystem.IsWindows() &&
         RuntimeInformation.OSArchitecture == Architecture.X64 && RuntimeInformation.ProcessArchitecture == Architecture.X64;
     public bool Busy { get; private set; }
-    public bool HasManagedConnection => activeSession is not null;
+    public bool HasManagedConnection => XrayActive || activeSession is not null;
     public string? Notice { get; private set; }
     public bool IsError { get; private set; }
     public bool Persian => Settings.Language == "fa";
@@ -110,13 +125,13 @@ internal sealed partial class MainViewModel
 
     public async Task Initialize(Func<IReadOnlyList<InstallPackageInfo>, bool> approve)
     {
-        if (Settings.GamePreferences.Any(p => p.AutoConnect && p.ProfileId is not null))
-        {
-            try { CacheInstalledGames(await Task.Run(InstalledGames.Discover)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
-        }
         await Execute("CheckEngine", async () =>
         {
+            if (Settings.GamePreferences.Any(p => p.AutoConnect && p.ProfileId is not null))
+            {
+                try { CacheInstalledGames(await Task.Run(InstalledGames.Discover)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+            }
             await Detect();
             if (Ready)
                 await AutoConnectIfConfigured();
@@ -206,7 +221,7 @@ internal sealed partial class MainViewModel
         {
             if (xray is not null)
             {
-                bool wasConnected = Status.State == TunnelState.Connected;
+                bool wasConnected = activeSession is not null;
                 await ObserveXray();
                 if (wasConnected && Status.Offline && !Busy && version == operationVersion)
                 {
@@ -243,13 +258,16 @@ internal sealed partial class MainViewModel
     private async Task AutoReconnectWithBackoff()
     {
         if (reconnectingAutomatically) return;
+        long intent = manualConnectionVersion;
+        var target = Selected;
         reconnectingAutomatically = true;
         try
         {
             foreach (int delaySeconds in new[] { 1, 2, 4, 8, 16, 30 })
             {
                 await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-                if (!Settings.AutoReconnect || !Status.Offline || !SelectedEngineReady) return;
+                if (intent != manualConnectionVersion || target != Selected || XrayActive ||
+                    !Settings.AutoReconnect || !Status.Offline || !SelectedEngineReady) return;
                 await Execute("AutoReconnect", ConnectCore);
                 if (Status.State == TunnelState.Connected) return;
             }
@@ -283,8 +301,7 @@ internal sealed partial class MainViewModel
         if (activeTelemetry is not { UsesVirtualAdapter: false } active || Status.State != TunnelState.Connected) return;
         Settings.VirtualAdapter = true;
         Save();
-        await connectionState.Disconnect(RequireCli());
-        SetStatus(new(TunnelState.Disconnected));
+        await DisconnectWireGuard(RequireCli());
         await ConnectCore(active.Profile);
     });
 
@@ -292,19 +309,46 @@ internal sealed partial class MainViewModel
     {
         if (xray is { } tunnel)
         {
-            try { await connectionState.Disconnect(tunnel); }
-            finally { await ObserveXray(); }
+            TunnelStatus confirmed;
+            try { confirmed = await connectionState.Disconnect(tunnel); }
+            catch
+            {
+                await ObserveXray();
+                throw;
+            }
+            tunnel.Dispose();
+            xray = null;
+            SetStatus(confirmed);
             Notice = "Disconnected";
             return;
         }
         var client = RequireCli();
         if (gameManagedProfileId is not null) gameConnectSuppressed = true;
-        await connectionState.Disconnect(client);
-        SetStatus(await client.Status());
+        await DisconnectWireGuard(client);
         if (Status.Offline && Settings.PendingUpdateProfileId is not null)
             await ClearInterruptedUpdate(client);
         Notice = "Disconnected";
     });
+
+    private async Task DisconnectWireGuard(Cli client)
+    {
+        try { SetStatus(await connectionState.Disconnect(client)); }
+        catch
+        {
+            await RefreshAfterFailure(client);
+            throw;
+        }
+    }
+
+    private async Task RefreshAfterFailure(Cli client)
+    {
+        try { SetStatus(await client.Status()); }
+        catch (Exception e) when (e is WireSockException or System.ComponentModel.Win32Exception or IOException)
+        {
+            SetStatus(new(TunnelState.Unknown));
+        }
+    }
+
     public Task Restore() => Execute("RestoreInternet", async () =>
     {
         if (!SupportsNetworkLockRestore) throw new WireSockException("NetworkLockUnsupported");
@@ -356,7 +400,7 @@ internal sealed partial class MainViewModel
             try { await File.WriteAllTextAsync(fallbackPath, fallbackConfig, new UTF8Encoding(false)); }
             catch
             {
-                Directory.Delete(fallbackDirectory, recursive: true);
+                CleanTunnelDirectory(fallbackDirectory);
                 throw;
             }
         }
@@ -365,15 +409,16 @@ internal sealed partial class MainViewModel
         bool networkLock = Settings.KillSwitch;
         // Endpoint telemetry must not hold up the actual connection or count a late reply as pre-tunnel.
         var (endpointAddress, beforeProbe) = beforeTask.IsCompletedSuccessfully ? await beforeTask : (null, null);
-        try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter, fallbackPath); }
+        try { SetStatus(await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter, fallbackPath)); }
+        catch
+        {
+            await RefreshAfterFailure(client);
+            throw;
+        }
         finally
         {
-            try { SetStatus(await client.Status()); }
-            finally
-            {
-                if (fallbackDirectory is not null && Directory.Exists(fallbackDirectory))
-                    Directory.Delete(fallbackDirectory, recursive: true);
-            }
+            if (fallbackDirectory is not null && Directory.Exists(fallbackDirectory))
+                CleanTunnelDirectory(fallbackDirectory);
         }
         if (Status.State == TunnelState.Connected)
         {
@@ -417,8 +462,12 @@ internal sealed partial class MainViewModel
         xrayTraffic = new TrafficMeasurement();
         XrayRate = null;
         xray = tunnel;
-        try { await connectionState.Connect(tunnel, profile.WireSockName, networkLock: false, virtualAdapter: true); }
-        finally { await ObserveXray(); }
+        try { SetStatus(await connectionState.Connect(tunnel, profile.WireSockName, networkLock: false, virtualAdapter: true)); }
+        catch (Exception error)
+        {
+            await ObserveXray();
+            if (error is not WireSockException { Message: "ConnectFailed" } || Status.State != TunnelState.Connected) throw;
+        }
         if (Status.State == TunnelState.Connected)
             activeSession = new TunnelSessionRecord { ProfileName = profile.Name, StartedUtc = DateTimeOffset.UtcNow };
         Notice = "Connected";
@@ -446,7 +495,7 @@ internal sealed partial class MainViewModel
             await File.WriteAllTextAsync(target, config, new UTF8Encoding(false));
             await client.Import(name, target);
         }
-        finally { Directory.Delete(directory, recursive: true); }
+        finally { CleanTunnelDirectory(directory); }
     }
 
     public Task Import(string name, Func<string> read) => Execute("ImportProfile", () =>
@@ -669,8 +718,7 @@ internal sealed partial class MainViewModel
                 if (!running && Status.State == TunnelState.Connected)
                     await Execute("GameAutoDisconnect", async () =>
                     {
-                        await connectionState.Disconnect(RequireCli());
-                        SetStatus(await RequireCli().Status());
+                        await DisconnectWireGuard(RequireCli());
                         gameManagedProfileId = null;
                         Notice = "GameAutoDisconnected";
                     });
@@ -817,6 +865,15 @@ internal sealed partial class MainViewModel
     {
         if (Busy) return;
         operationVersion++;
+        if (operation is "Connect" or "Disconnect" or "GameAutoConnect" or "GameAutoDisconnect")
+            manualConnectionVersion++;
+        ConnectionOperation = operation switch
+        {
+            "Connect" or "GameAutoConnect" => "Connecting",
+            "AutoReconnect" => "Reconnecting",
+            "Disconnect" or "GameAutoDisconnect" => "Disconnecting",
+            _ => null
+        };
         Busy = true;
         IsError = false;
         Notice = null;
@@ -842,6 +899,7 @@ internal sealed partial class MainViewModel
         }
         finally
         {
+            ConnectionOperation = null;
             Busy = false;
             Changed?.Invoke();
         }

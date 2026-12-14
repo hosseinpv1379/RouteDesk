@@ -27,6 +27,10 @@ internal sealed class DeskTheme
             ((SolidColorBrush)Paint(light ? "#DEEDFF" : "#153158")).Color, new Point(0, .35), new Point(1, .7));
         Primary = ButtonStyle(Action,
             Paint(light ? "#124CC6" : "#286DEB"), Paint(light ? "#113FA0" : "#175DD3"), Action, OnAction);
+        ConnectAction = ButtonStyle(new LinearGradientBrush(Color.FromRgb(21, 94, 213), Color.FromRgb(62, 70, 196), 12),
+            Paint("#184DC4"), Paint("#193CA1"), Brushes.Transparent, OnAction, 28);
+        DisconnectAction = ButtonStyle(new LinearGradientBrush(Color.FromRgb(194, 47, 76), Color.FromRgb(168, 32, 63), 12),
+            Paint("#B42042"), Paint("#941939"), Brushes.Transparent, OnAction, 28);
         Secondary = ButtonStyle(Surface, Paint(light ? "#DCE9FF" : "#243E63"), Inset, Line, Ink);
         Navigation = ButtonStyle(Brushes.Transparent, Surface, Inset, Brushes.Transparent, Muted);
         SelectedNavigation = ButtonStyle(Surface, Paint(light ? "#DCE9FF" : "#243E63"), Inset, Line, Accent);
@@ -52,6 +56,8 @@ internal sealed class DeskTheme
     public Brush OnAction { get; }
     public Brush Hero { get; }
     public Style Primary { get; }
+    public Style ConnectAction { get; }
+    public Style DisconnectAction { get; }
     public Style Secondary { get; }
     public Style Navigation { get; }
     public Style SelectedNavigation { get; }
@@ -68,13 +74,13 @@ internal sealed class DeskTheme
         return brush;
     }
 
-    private Style ButtonStyle(Brush normal, Brush hover, Brush pressed, Brush border, Brush text)
+    private Style ButtonStyle(Brush normal, Brush hover, Brush pressed, Brush border, Brush text, double radius = DeskTokens.ControlRadius)
     {
         var style = new Style(typeof(Button));
         style.Setters.Add(new Setter(Control.BackgroundProperty, normal));
         style.Setters.Add(new Setter(Control.BorderBrushProperty, border));
         style.Setters.Add(new Setter(Control.ForegroundProperty, text));
-        var template = ContentTemplate(typeof(Button), radius: DeskTokens.ControlRadius);
+        var template = ContentTemplate(typeof(Button), radius);
         Trigger(template, UIElement.IsMouseOverProperty, true, Border.BackgroundProperty, hover);
         Trigger(template, ButtonBase.IsPressedProperty, true, Border.BackgroundProperty, pressed);
         Decorate(template);

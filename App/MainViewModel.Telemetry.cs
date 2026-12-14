@@ -73,6 +73,7 @@ internal sealed partial class MainViewModel
     }
 
     public bool TracksConnection => activeTelemetry is not null;
+    public SplitMode? ActiveWireGuardMode => activeTelemetry?.Profile.Mode;
     public string? MeasuredProfile => activeTelemetry?.Profile.Name;
     public int? TunnelMtu => activeTelemetry is { } active && ReadTunnel(active) is { } sample
         ? sample.Properties.GetIPv4Properties()?.Mtu : null;

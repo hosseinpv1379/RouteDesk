@@ -39,7 +39,8 @@ internal sealed partial class MainWindow : Window
     private StackPanel body = null!;
     private TextBlock notification = null!;
     private TextBlock? state;
-    private TextBlock? external;
+    private TextBlock? external, profileMetric, modeHint;
+    private UIElement? modeOptions;
     private Border noticeBar = null!;
     private Ellipse? statusDot;
     private TunnelDiagram? diagram;
@@ -52,9 +53,7 @@ internal sealed partial class MainWindow : Window
     private Button? enableAdapter;
     private StackPanel? trendPanel;
     private ThroughputTrend? trend;
-    private Button? connectionAction;
-    private Forms.ToolStripMenuItem? trayConnect;
-    private Forms.ToolStripMenuItem? trayDisconnect;
+    private Forms.ToolStripMenuItem? trayAction;
     private Forms.ToolStripMenuItem? trayRestore;
     private int logLevel;
     private bool closingAfterDisconnect;
@@ -94,7 +93,7 @@ internal sealed partial class MainWindow : Window
             }
         };
         vm.Changed += UpdateLive;
-        vm.XrayTrafficChanged += () => { if (IsVisible && XrayPage) UpdateXrayDetails(); };
+        vm.XrayTrafficChanged += () => { if (IsVisible) UpdateTraffic(); };
         PreviewKeyDown += ShellKeys;
 
         Build();
@@ -204,8 +203,12 @@ internal sealed partial class MainWindow : Window
         FlowDirection = vm.Persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         ApplyCaptionColors(this);
 
+        profileMetric = modeHint = null;
+        modeOptions = null;
         serverSearch = null;
+        if (XrayPage || WireGuardPage) preferXray = XrayPage;
         var area = CreateShell();
+        BuildConnectionBar(area);
         notification = Text("", 13, muted);
         AutomationProperties.SetLiveSetting(notification, AutomationLiveSetting.Polite);
         noticeBar = Tile(notification, theme.Panel, new Thickness(14, 9, 14, 9));
@@ -213,15 +216,12 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(noticeBar, Dock.Bottom);
         area.Children.Add(noticeBar);
 
-        xrayServer = xrayHint = null;
         state = null;
         external = null;
-        connectionAction = null;
         statusDot = null;
         diagram = null;
         telemetryHint = null;
         trend = null;
-        if (XrayPage && vm.XrayArchitectureSupported) XrayStatusBar(area);
         body = new StackPanel { Margin = new Thickness(20, 15, 20, 12), MaxWidth = 1450 };
         area.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
@@ -307,16 +307,12 @@ internal sealed partial class MainWindow : Window
         controls.Children.Add(statusRow);
         AutomationProperties.SetLiveSetting(state, AutomationLiveSetting.Polite);
 
-        connectionAction = MakeButton("Connect", PrimaryAction, true);
-        connectionAction.MinHeight = 46;
-        connectionAction.MinWidth = 142;
-        controls.Children.Add(Row(connectionAction, MakeButton("Check", () => Act(vm.Recheck))));
         var restore = MakeButton("Restore", () => Act(vm.Restore));
         restore.IsEnabled = vm.SupportsNetworkLockRestore;
         restore.Style = theme.Navigation;
         restore.HorizontalAlignment = HorizontalAlignment.Left;
         restore.Margin = new Thickness(-7, 0, 0, 0);
-        controls.Children.Add(restore);
+        controls.Children.Add(Row(MakeButton("Check", () => Act(vm.Recheck)), restore));
         if (vm.Selected?.Engine == ProfileEngine.WireGuard && vm.Status.Offline &&
             !vm.SelectedEngineReady && vm.ConnectionBlockReason is { } blockReason)
             Paragraph(controls, L(blockReason));
@@ -333,7 +329,7 @@ internal sealed partial class MainWindow : Window
         var metrics = new Grid();
         for (int i = 0; i < 3; i++)
             metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Metric(metrics, 0, "\uE8A5", "Active", (vm.XrayActive ? vm.ActiveXrayName : vm.Selected?.Name) ?? L("NoProfile"));
+        profileMetric = Metric(metrics, 0, "\uE8A5", "Active", "");
         external = Metric(metrics, 1, "\uE774", "External", L("UnknownMetric"));
         external.FlowDirection = FlowDirection.LeftToRight;
         if ((vm.XrayActive ? vm.XrayRoutes.Mode : vm.Selected?.Mode) == SplitMode.Full)
@@ -464,17 +460,6 @@ internal sealed partial class MainWindow : Window
     }
 
     private bool NeedsRoutes => vm.Selected is { Mode: SplitMode.Include, Paths.Count: 0 };
-
-    private string PrimaryKey => !vm.Status.Offline ? "Disconnect" : vm.Selected is null ? "ChooseProfile" :
-        NeedsRoutes ? "ChooseRoutes" : "Connect";
-
-    private Task PrimaryAction() => PrimaryKey switch
-    {
-        "ChooseProfile" => Navigate("Servers"),
-        "ChooseRoutes" => Navigate("Games"),
-        "Disconnect" => Act(vm.Disconnect),
-        _ => Act(vm.Connect)
-    };
 
     private string XrayNoteKey => !vm.XrayArchitectureSupported ? "UnsupportedXrayArchitecture" :
         !vm.XrayReady ? "XrayMissing" : "XrayUdpNote";
@@ -607,10 +592,11 @@ internal sealed partial class MainWindow : Window
                     rebuild: mode == SplitMode.Full || next == SplitMode.Full);
                 if (!vm.IsError) mode = next;
             });
-        options.IsEnabled = vm.Status.Offline && !vm.Busy;
+        modeOptions = options;
         card.Children.Add(options);
         card.Children.Add(hint);
-        if (!vm.Status.Offline) Paragraph(card, L("DisconnectForMode"));
+        modeHint = Text(L("DisconnectForMode"), 13, muted);
+        card.Children.Add(modeHint);
     }
 
     private void GamesAndApps()
@@ -1022,11 +1008,12 @@ internal sealed partial class MainWindow : Window
         tray.ContextMenuStrip?.Dispose();
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add(L("Open"), null, (_, _) => Reveal());
-        trayConnect = new Forms.ToolStripMenuItem(L("Connect") + (XrayPage ? " · Xray" : " · WireGuard"), null,
-            async (_, _) => { if (XrayPage) { Reveal(); await XrayPrimaryAction(); } else await Act(vm.Connect); });
-        trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
-        menu.Items.Add(trayConnect);
-        menu.Items.Add(trayDisconnect);
+        trayAction = new Forms.ToolStripMenuItem("", null, async (_, _) =>
+        {
+            if (CurrentControl.Action != "Disconnect") Reveal();
+            await ToggleConnection();
+        });
+        menu.Items.Add(trayAction);
         var switchProfile = new Forms.ToolStripMenuItem(L("SwitchProfile"));
         foreach (var profile in vm.Settings.Profiles.Where(item => item.Engine == ProfileEngine.WireGuard))
         {
@@ -1044,7 +1031,7 @@ internal sealed partial class MainWindow : Window
 
     private void UpdateLive()
     {
-        bool connected = vm.Status.State == TunnelState.Connected;
+        bool connected = vm.ConnectionPhase == TunnelConnectionPhase.Connected;
         bool transitional = vm.ConnectionPhase is TunnelConnectionPhase.Connecting or TunnelConnectionPhase.Reconnecting or TunnelConnectionPhase.Disconnecting;
         string stateKey = vm.ConnectionPhase switch
         {
@@ -1063,30 +1050,19 @@ internal sealed partial class MainWindow : Window
             external.Text = vm.Status.ExternalIp?.ToString() ?? L("UnknownMetric");
             external.ToolTip = vm.Status.ExternalIp?.ToString();
         }
-        bool canConnect = XrayPage ? XrayCanConnect
-            : !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
-        bool canDisconnect = !vm.Busy && vm.CanControlTunnel && !vm.Status.Offline;
-        if (connectionAction is not null)
+        if (modeOptions is not null) modeOptions.IsEnabled = vm.Status.Offline && !vm.Busy;
+        if (modeHint is not null) modeHint.Visibility = vm.Status.Offline ? Visibility.Collapsed : Visibility.Visible;
+        if (profileMetric is not null)
         {
-            string action = XrayPage ? XrayActionKey : PrimaryKey;
-            string label = L(action);
-            if (!Equals(connectionAction.Content, label))
-            {
-                connectionAction.Content = label;
-                AutomationProperties.SetName(connectionAction, label);
-            }
-            connectionAction.Style = action == "Disconnect" && connected ? theme.Secondary : theme.Primary;
-            connectionAction.IsEnabled = XrayPage
-                ? canConnect || (vm.XrayActive && canDisconnect) || (!vm.Busy && vm.Status.Offline && action is "ChooseRoutes" or "ImportXrayLinks")
-                : canDisconnect || (!vm.Busy && vm.Status.Offline && (canConnect || action is "ChooseProfile" or "ChooseRoutes"));
+            profileMetric.Text = vm.ActiveProfileName ?? (vm.Status.Offline ? vm.Selected?.Name : null)
+                ?? L(vm.Status.Offline ? "NoProfile" : "UnknownMetric");
+            profileMetric.ToolTip = profileMetric.Text;
         }
-        if (XrayPage) UpdateXrayDetails();
-        if (trayConnect is not null) trayConnect.Enabled = canConnect;
-        if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
+        UpdateConnectionBar(stateKey, connected, transitional);
         if (trayRestore is not null) trayRestore.Enabled = vm.SupportsNetworkLockRestore;
         tray.Text = "vipnetworkvpn · " + L(stateKey);
-        notification.Text = vm.Busy ? L("Busy") :
-            vm.Notice is { } notice ? L(notice) : "";
+        notification.Text = vm.Busy ? (vm.ConnectionOperation is null ? L("Busy") : "") :
+            vm.Notice is { } notice && notice is not ("Connected" or "Disconnected") ? L(notice) : "";
         notification.Foreground = vm.IsError ? theme.Alert : muted;
         noticeBar.Visibility = notification.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         body.IsEnabled = !vm.Busy;

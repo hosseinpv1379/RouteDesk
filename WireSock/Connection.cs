@@ -41,16 +41,18 @@ public sealed class TunnelConnectionStateMachine
         Transition(next);
     }
 
-    public async Task Connect(ITunnelAdapter adapter, string name, bool networkLock, bool virtualAdapter,
+    public async Task<TunnelStatus> Connect(ITunnelAdapter adapter, string name, bool networkLock, bool virtualAdapter,
         string? fallbackConfigPath = null)
     {
         Transition(TunnelConnectionPhase.Connecting);
         try
         {
             await adapter.Connect(name, networkLock, virtualAdapter, fallbackConfigPath);
-            Observe(await adapter.Status());
+            var confirmed = await adapter.Status();
+            Observe(confirmed);
             if (Phase != TunnelConnectionPhase.Connected)
                 throw new WireSockException("ConnectFailed");
+            return confirmed;
         }
         catch
         {
@@ -59,15 +61,17 @@ public sealed class TunnelConnectionStateMachine
         }
     }
 
-    public async Task Disconnect(ITunnelAdapter adapter)
+    public async Task<TunnelStatus> Disconnect(ITunnelAdapter adapter)
     {
         Transition(TunnelConnectionPhase.Disconnecting);
         try
         {
             await adapter.Disconnect();
-            Observe(await adapter.Status());
+            var confirmed = await adapter.Status();
+            Observe(confirmed);
             if (Phase != TunnelConnectionPhase.Disconnected)
                 throw new WireSockException("DisconnectFailed");
+            return confirmed;
         }
         catch
         {

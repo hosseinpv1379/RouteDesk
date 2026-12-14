@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../App/ConnectionControl.cs" Link="ConnectionControl.cs" />
+    <Compile Include="../App/Labels.cs" Link="Labels.cs" />
     <ProjectReference Include="../Core/Core.csproj" />
     <ProjectReference Include="../WireSock/WireSock.csproj" />
   </ItemGroup>

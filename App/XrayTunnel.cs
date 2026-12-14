@@ -89,7 +89,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
             catch (Win32Exception e) when (e.NativeErrorCode == 1223) { throw new WireSockException("XrayElevationDeclined"); }
 
             var deadline = DateTime.UtcNow + StartTimeout;
-            while (!await Task.Run(AdapterPresent))
+            while (await Task.Run(AdapterPresent) != true)
             {
                 if (host.HasExited) throw new WireSockException("XrayStartFailed");
                 if (DateTime.UtcNow > deadline)
@@ -134,8 +134,14 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
 
     public async Task<TunnelStatus> Status()
     {
-        bool running = host is { HasExited: false } && await Task.Run(AdapterPresent);
-        return new TunnelStatus(running ? TunnelState.Connected : TunnelState.Disconnected);
+        if (host is not { HasExited: false }) return new(TunnelState.Disconnected);
+        var present = await Task.Run(AdapterPresent);
+        if (present == false)
+        {
+            await Task.Delay(150);
+            present = await Task.Run(AdapterPresent);
+        }
+        return new(present switch { true => TunnelState.Connected, false => TunnelState.Disconnected, null => TunnelState.Unknown });
     }
 
     public async Task Disconnect()
@@ -147,7 +153,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
             try { await process.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException) { throw new WireSockException("DisconnectFailed"); }
         }
-        for (int attempt = 0; attempt < 20 && await Task.Run(AdapterPresent); attempt++) await Task.Delay(250);
+        for (int attempt = 0; attempt < 20 && await Task.Run(AdapterPresent) == true; attempt++) await Task.Delay(250);
     }
 
     private NetworkInterface? adapter;
@@ -163,7 +169,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         catch (NetworkInformationException) { return null; }
     }
 
-    private bool AdapterPresent()
+    private bool? AdapterPresent()
     {
         try
         {
@@ -172,7 +178,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
                 adapter.OperationalStatus is OperationalStatus.Up or OperationalStatus.Unknown);
             return adapter is not null;
         }
-        catch (NetworkInformationException) { return false; }
+        catch (NetworkInformationException) { return null; }
     }
 
     public void Dispose()

@@ -49,10 +49,10 @@ internal sealed partial class MainWindow
             serverSearch.SelectAll();
             args.Handled = true;
         }
-        if (args.Key == Key.G && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+        if ((args.Key == Key.System ? args.SystemKey : args.Key) == Key.G && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
         {
             args.Handled = true;
-            _ = XrayPage ? XrayPrimaryAction() : PrimaryAction();
+            if (!args.IsRepeat) _ = ToggleConnection();
         }
     }
 
@@ -106,7 +106,7 @@ internal sealed partial class MainWindow
         foreach (var (target, name) in new[] { ("Xray", "Xray"), ("Home", "WireGuard") })
         {
             if (target == "Xray" && !vm.XrayArchitectureSupported) continue;
-            bool active = target == "Xray" ? XrayPage : WireGuardPage;
+            bool active = target == "Xray" ? preferXray : !preferXray;
             var engine = MakeButton(target, () => Navigate(target));
             engine.Content = name;
             engine.MinWidth = 100;
