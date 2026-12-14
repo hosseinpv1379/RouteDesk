@@ -90,6 +90,12 @@ internal sealed partial class MainWindow
         xrayHint.Text = !vm.XrayReady ? L("XrayMissing") : vm.XrayActive ? L("XrayReconnectNote")
             : !vm.Status.Offline ? L(vm.Status.State == RouteDesk.WireSock.TunnelState.Connected ? "XrayWireGuardActive" : "CheckOrDisconnect")
             : vm.SelectedXray is null ? "" : NeedsXrayRoutes ? L("XrayChooseApps") : L(vm.XrayRoutes.Mode switch { SplitMode.Include => "XrayInclude", SplitMode.Exclude => "Exclude", _ => "FullShort" });
+        if (vm.XrayActive && vm.XrayRate is { } rate)
+        {
+            var total = vm.XrayTotal;
+            xrayHint.Text = $"{L("TunTraffic")}   ↓ {Speed(rate.DownloadBits)}    ↑ {Speed(rate.UploadBits)}    ∑ {Bytes(total.Received + total.Sent)}";
+        }
+        xrayHint.ToolTip = vm.XrayActive ? L("TunScope") : null;
         xrayHint.Visibility = xrayHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -113,6 +119,7 @@ internal sealed partial class MainWindow
         await Act(vm.ConnectXray);
     }
 
+    private readonly Dictionary<Guid, double> downloads = new();
     private readonly Dictionary<Guid, XrayHandshakeResult> handshakeResults = new();
 
     private string HandshakeText(XrayHandshakeResult result) => result.State switch
@@ -124,13 +131,14 @@ internal sealed partial class MainWindow
         _ => L("HandshakeFailed")
     };
 
-    private Task RunHandshakes(Profile[] profiles, Dictionary<Guid, TextBlock> rows, TextBlock summary)
+    private Task RunHandshakes(Profile[] profiles, TextBlock summary, bool download = false)
     {
         if (profiles.Length == 0 || vm.Busy) return Task.CompletedTask;
         using var cancellation = new CancellationTokenSource();
-        var dialog = Dialog("HandshakeTitle", 530, 230, out var fields);
+        string title = download ? "DownloadTest" : "HandshakeTitle";
+        var dialog = Dialog(title, 530, 230, out var fields);
         dialog.SizeToContent = SizeToContent.Height;
-        var message = Text(L("HandshakeTitle"), 15, ink, FontWeights.SemiBold);
+        var message = Text(L(title), 15, ink, FontWeights.SemiBold);
         AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
         fields.Children.Add(message);
         var bar = new ProgressBar
@@ -138,7 +146,7 @@ internal sealed partial class MainWindow
             Maximum = profiles.Length, Height = 8, Foreground = theme.Accent, Background = theme.Inset,
             FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 12, 0, 12)
         };
-        AutomationProperties.SetName(bar, L("HandshakeTitle"));
+        AutomationProperties.SetName(bar, L(title));
         fields.Children.Add(bar);
         var latest = Text(profiles.Length == 1 ? profiles[0].Name : "", 14, muted);
         fields.Children.Add(latest);
@@ -147,7 +155,8 @@ internal sealed partial class MainWindow
         fields.Children.Add(Row(cancel));
         bool finished = false;
         int completed = 0, successes = 0;
-        string ProgressText() => string.Format(CultureInfo.CurrentCulture, L("HandshakeProgress"),
+        if (download) bar.IsIndeterminate = true;
+        string ProgressText() => download ? L("DownloadRunning") : string.Format(CultureInfo.CurrentCulture, L("HandshakeProgress"),
             completed, profiles.Length, successes);
         dialog.Closing += (_, args) =>
         {
@@ -160,23 +169,23 @@ internal sealed partial class MainWindow
         {
             foreach (var profile in profiles)
             {
-                handshakeResults.Remove(profile.Id);
-                rows[profile.Id].Text = "—";
-                rows[profile.Id].Foreground = muted;
+                if (download) downloads.Remove(profile.Id);
+                else handshakeResults.Remove(profile.Id);
             }
             message.Text = ProgressText();
             try
             {
                 await vm.TestXray(profiles, (profile, result) =>
                 {
-                    handshakeResults[profile.Id] = result;
+                    if (!download) handshakeResults[profile.Id] = result;
+                    else if (result.DownloadBits is double measured) downloads[profile.Id] = measured;
                     if (result.State == HandshakeState.Success) successes++;
                     bar.Value = ++completed;
                     message.Text = ProgressText();
-                    latest.Text = profile.Name + "  ·  " + HandshakeText(result);
-                    SetHandshakeRow(rows[profile.Id], result);
-                }, cancellation.Token);
-                summary.Text = vm.IsError ? "" : profiles.Length == 1 && completed == 1 ? latest.Text : ProgressText();
+                    latest.Text = profile.Name + "  ·  " + (result.DownloadBits is double bits ? Speed(bits) :
+                        download && result.State == HandshakeState.Failed ? L("DownloadFailed") : HandshakeText(result));
+                }, cancellation.Token, download);
+                summary.Text = vm.IsError ? "" : cancellation.IsCancellationRequested ? L("HandshakeCancelled") : profiles.Length == 1 && completed == 1 ? latest.Text : ProgressText();
             }
             finally
             {
@@ -202,7 +211,8 @@ internal sealed partial class MainWindow
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(122) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
         return line;
     }
 
@@ -226,6 +236,7 @@ internal sealed partial class MainWindow
         var servers = vm.XrayProfiles.ToArray();
         var ids = servers.Select(server => server.Id).ToHashSet();
         foreach (var id in handshakeResults.Keys.Where(id => !ids.Contains(id)).ToArray()) handshakeResults.Remove(id);
+        foreach (var id in downloads.Keys.Where(id => !ids.Contains(id)).ToArray()) downloads.Remove(id);
         var actions = Row(MakeButton("AddSubscription", AddSubscription, true),
             MakeButton("ImportXrayLinks", ImportXrayLinks), MakeButton("ImportXrayFile", ImportXrayFile));
         if (servers.Length == 0)
@@ -265,9 +276,27 @@ internal sealed partial class MainWindow
         card.Children.Add(tools);
 
         var names = vm.Settings.Subscriptions.ToDictionary(item => item.Id, item => item.Name);
-        var rows = new Dictionary<Guid, TextBlock>();
-        var searchable = new Dictionary<Guid, string>();
-        var protocols = new Dictionary<Guid, TextBlock>();
+        string Group(Profile profile) => profile.SubscriptionId is Guid id && names.TryGetValue(id, out string? title)
+            ? title : L("Manual");
+        var labels = new Dictionary<Guid, string>();
+        var indices = servers.Select((p, i) => (p.Id, Index: i + 1)).ToDictionary(x => x.Id, x => x.Index);
+        var groups = new ComboBox { MinWidth = 140, MaxWidth = 240, VerticalContentAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(groups, L("ServerGroup"));
+        groups.Items.Add(new ComboBoxItem { Content = L("AllGroups") });
+        groups.Items.Add(new ComboBoxItem { Content = L("Manual"), Tag = Guid.Empty });
+        foreach (var pair in names)
+            groups.Items.Add(new ComboBoxItem { Content = pair.Value, Tag = pair.Key });
+        groups.SelectedItem = groups.Items.Cast<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, serverGroup)) ?? groups.Items[0];
+        serverGroup = (Guid?)((ComboBoxItem)groups.SelectedItem).Tag;
+        var sorting = new ComboBox
+        {
+            ItemsSource = new[] { L("OriginalOrder"), L("ByDelay"), L("ByName"), L("ByDownload") },
+            SelectedIndex = serverOrder, MinWidth = 145, Margin = new Thickness(10, 0, 10, 0),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(sorting, L("OrderServers"));
+        var filters = Row(groups, sorting);
+        card.Children.Add(filters);
         var header = ServerLine();
         header.Margin = new Thickness(20, 9, 20, 5);
         ServerCell(header, 0, "#", true);
@@ -275,28 +304,30 @@ internal sealed partial class MainWindow
         ServerCell(header, 2, L("Protocol"), true);
         ServerCell(header, 3, L("ServerGroup"), true);
         ServerCell(header, 4, L("Delay"), true);
+        ServerCell(header, 5, L("DownloadRate"), true);
         card.Children.Add(header);
 
-        var items = servers.Select((profile, index) =>
+        Grid RenderRow(Profile profile)
         {
-            string group = profile.SubscriptionId is Guid id && names.TryGetValue(id, out string? title) ? title : L("Manual");
             var line = ServerLine();
-            ServerCell(line, 0, (index + 1).ToString(CultureInfo.CurrentCulture));
+            ServerCell(line, 0, indices[profile.Id].ToString(CultureInfo.CurrentCulture));
             ServerCell(line, 1, profile.Name);
-            var protocol = ServerCell(line, 2, "…");
-            protocol.Foreground = theme.Accent;
-            protocols[profile.Id] = protocol;
-            ServerCell(line, 3, group).Foreground = muted;
+            ServerCell(line, 2, labels.GetValueOrDefault(profile.Id, "…")).Foreground = theme.Accent;
+            ServerCell(line, 3, Group(profile)).Foreground = muted;
             var result = ServerCell(line, 4, "—");
-            rows[profile.Id] = result;
             if (handshakeResults.TryGetValue(profile.Id, out var previous)) SetHandshakeRow(result, previous);
-            var item = new ListBoxItem { Content = line, Tag = profile };
-            searchable[profile.Id] = $"{profile.Name}  {group}";
-            AutomationProperties.SetName(item, searchable[profile.Id]);
-            return item;
-        }).ToArray();
-        var list = MakeList(items, 275);
-        void SizeList() => list.Height = Math.Clamp(ActualHeight - 475, 170, 700);
+            ServerCell(line, 5, downloads.TryGetValue(profile.Id, out var bits) ? Speed(bits) : "—");
+            return line;
+        }
+        var list = new ServerList(RenderRow)
+        {
+            Style = theme.List, ItemContainerStyle = theme.ListItem, Background = theme.Inset, Foreground = ink,
+            BorderBrush = theme.Line, BorderThickness = new Thickness(1), FontSize = 14, Padding = new Thickness(4),
+            Margin = new Thickness(0, 5, 0, 8), Height = 245
+        };
+        VirtualizingPanel.SetIsVirtualizing(list, true);
+        VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
+        void SizeList() => list.Height = Math.Clamp(ActualHeight - 515, 155, 700);
         void Resize(object? sender, SizeChangedEventArgs args) => SizeList();
         list.Loaded += (_, _) => { SizeList(); SizeChanged += Resize; };
         list.Unloaded += (_, _) => SizeChanged -= Resize;
@@ -305,48 +336,88 @@ internal sealed partial class MainWindow
         card.Children.Add(list);
         var summary = Text("", 13, muted, FontWeights.SemiBold);
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
-        var single = MakeButton("HandshakeOne", () => list.SelectedItem is ListBoxItem { Tag: Profile profile }
-            ? RunHandshakes([profile], rows, summary) : Task.CompletedTask, true);
-        var all = MakeButton("HandshakeAll", () => RunHandshakes(servers, rows, summary));
-        all.IsEnabled = vm.XrayReady;
-        single.ToolTip = all.ToolTip = L("HandshakeNote");
-        var delete = MakeButton("Delete", async () =>
-        {
-            if (list.SelectedItem is ListBoxItem { Tag: Profile profile } && Confirm("DeleteConfirm"))
-                await Act(() => vm.DeleteXray(profile));
-        });
+        Profile[] matches = [];
+        bool filtering = false;
         var count = Text("", 13, muted);
         count.VerticalAlignment = VerticalAlignment.Center;
-        var bottom = new DockPanel();
-        DockPanel.SetDock(count, Dock.Right);
-        bottom.Children.Add(count);
-        bottom.Children.Add(Row(single, all, delete));
-        card.Children.Add(bottom);
-        card.Children.Add(summary);
+        Button single = null!, speed = null!, batch = null!, best = null!, delete = null!;
 
-        bool filtering = false;
         void Filter()
         {
             string query = search.Text.Trim();
             placeholder.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var visible = servers.Where(p => (serverGroup is null || (p.SubscriptionId ?? Guid.Empty) == serverGroup)
+                && (query.Length == 0 || p.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
+                    || Group(p).Contains(query, StringComparison.CurrentCultureIgnoreCase)
+                    || labels.GetValueOrDefault(p.Id, "").Contains(query, StringComparison.OrdinalIgnoreCase)));
+            matches = (serverOrder switch
+            {
+                1 => visible.OrderBy(p => XrayServerSelection.Delay(p, handshakeResults)),
+                2 => visible.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase),
+                3 => visible.OrderByDescending(p => downloads.GetValueOrDefault(p.Id)),
+                _ => visible
+            }).ToArray();
             filtering = true;
-            var matches = items.Where(item => searchable[((Profile)item.Tag).Id].Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
             list.ItemsSource = matches;
-            list.SelectedItem = matches.FirstOrDefault(item => ReferenceEquals(item.Tag, vm.SelectedXray));
+            list.SelectedItem = matches.Contains(vm.SelectedXray) ? vm.SelectedXray : null;
             filtering = false;
             count.Text = matches.Length == 0 ? L("NoServerMatch") :
                 string.Format(CultureInfo.CurrentCulture, L("ServerCount"), matches.Length, servers.Length);
-            single.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
+            single.IsEnabled = speed.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
             delete.IsEnabled = list.SelectedIndex >= 0;
+            batch.IsEnabled = vm.XrayReady && matches.Length > 0;
+            batch.Content = L(matches.Length == servers.Length ? "HandshakeAll" : "TestVisible");
+            AutomationProperties.SetName(batch, (string)batch.Content);
+            best.IsEnabled = XrayServerSelection.Best(matches, handshakeResults) is not null;
             if (list.SelectedItem is { } selected) list.ScrollIntoView(selected);
         }
+        async Task Test(Profile[] targets, bool download = false)
+        {
+            await RunHandshakes(targets, summary, download);
+            Filter();
+        }
+        single = MakeButton("HandshakeOne", () => list.SelectedItem is Profile profile
+            ? Test([profile]) : Task.CompletedTask, true);
+        speed = MakeButton("DownloadTest", () => list.SelectedItem is Profile profile && Confirm("DownloadConfirm")
+            ? Test([profile], download: true) : Task.CompletedTask);
+        batch = MakeButton("HandshakeAll", () => Test(matches));
+        single.ToolTip = batch.ToolTip = L("HandshakeNote");
+        best = MakeButton("PickLowest", () =>
+        {
+            if (XrayServerSelection.Best(matches, handshakeResults) is { } winner)
+            {
+                list.SelectedItem = winner;
+                list.ScrollIntoView(winner);
+                summary.Text = winner.Name + "  ·  " + HandshakeText(handshakeResults[winner.Id]);
+            }
+            return Task.CompletedTask;
+        });
+        best.ToolTip = L("PickLowestHint");
+        filters.Children.Add(best);
+        delete = MakeButton("Delete", async () =>
+        {
+            if (list.SelectedItem is Profile profile && Confirm("DeleteConfirm"))
+                await Act(() => vm.DeleteXray(profile));
+        });
+        var bottom = new DockPanel();
+        DockPanel.SetDock(count, Dock.Right);
+        bottom.Children.Add(count);
+        bottom.Children.Add(Row(single, batch, speed, delete));
+        card.Children.Add(bottom);
+        card.Children.Add(summary);
+        groups.SelectionChanged += (_, _) =>
+        {
+            serverGroup = (Guid?)(groups.SelectedItem as ComboBoxItem)?.Tag;
+            Filter();
+        };
+        sorting.SelectionChanged += (_, _) => { serverOrder = sorting.SelectedIndex; Filter(); };
         search.TextChanged += (_, _) => Filter();
         list.SelectionChanged += async (_, _) =>
         {
             if (filtering) return;
-            single.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
+            single.IsEnabled = speed.IsEnabled = vm.XrayReady && list.SelectedIndex >= 0;
             delete.IsEnabled = list.SelectedIndex >= 0;
-            if (list.SelectedItem is ListBoxItem { Tag: Profile profile } && !ReferenceEquals(profile, vm.SelectedXray))
+            if (list.SelectedItem is Profile profile && !ReferenceEquals(profile, vm.SelectedXray))
                 await Act(() => vm.SelectXray(profile), rebuild: false);
         };
         Filter();
@@ -354,16 +425,27 @@ internal sealed partial class MainWindow
 
         async Task LoadProtocols()
         {
-            var labels = await Task.Run(() => servers.Select(MainViewModel.ProtocolLabel).ToArray());
+            var protocols = await Task.Run(() => servers.ToDictionary(p => p.Id, MainViewModel.ProtocolLabel));
             if (!ReferenceEquals(search, serverSearch)) return;
-            for (int i = 0; i < servers.Length; i++)
+            labels = protocols;
+            Filter();
+        }
+    }
+
+    private Guid? serverGroup;
+    private int serverOrder;
+
+    // WPF only creates visuals for visible rows, even with several large subscriptions.
+    private sealed class ServerList(Func<Profile, Grid> render) : ListBox
+    {
+        protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+        {
+            base.PrepareContainerForItemOverride(element, item);
+            if (element is ListBoxItem row && item is Profile profile)
             {
-                Guid id = servers[i].Id;
-                protocols[id].Text = labels[i];
-                searchable[id] += "  " + labels[i];
-                AutomationProperties.SetName(items[i], searchable[id]);
+                row.Content = render(profile);
+                AutomationProperties.SetName(row, profile.Name);
             }
-            if (search.Text.Length != 0) Filter();
         }
     }
 

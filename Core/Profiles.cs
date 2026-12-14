@@ -73,6 +73,7 @@ public sealed class Settings
     public bool VirtualAdapter { get; set; } = true;
     // Set once the user confirms the known Xray Windows UDP routing issue (XTLS/Xray-core#7533) before the first Xray connect.
     public bool XrayUdpRiskAccepted { get; set; }
+    public XrayResourceMode XrayResources { get; set; }
     public Guid? SelectedId { get; set; }
     public Guid? SelectedXrayId { get; set; }
     public List<XraySubscription> Subscriptions { get; set; } = [];

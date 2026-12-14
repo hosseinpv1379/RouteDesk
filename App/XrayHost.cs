@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using RouteDesk.WireSock;
+using RouteDesk.Core;
 
 namespace RouteDesk.App;
 
@@ -15,7 +16,7 @@ namespace RouteDesk.App;
 /// </summary>
 internal static class XrayHost
 {
-    public static int Run(string configPath, string parentId, string stopName)
+    public static int Run(string configPath, string parentId, string stopName, XrayResourceMode mode)
     {
         if (!int.TryParse(parentId, out int parentPid) || !stopName.StartsWith("Local\\RouteDesk.Xray.", StringComparison.Ordinal) ||
             !Path.IsPathFullyQualified(configPath) || !configPath.EndsWith("config.json", StringComparison.OrdinalIgnoreCase) ||
@@ -48,6 +49,7 @@ internal static class XrayHost
                 RedirectStandardOutput = true, RedirectStandardError = true
             };
             foreach (string arg in new[] { "run", "-c", configPath }) info.ArgumentList.Add(arg);
+            XrayResources.Current(mode).Apply(info);
             using var xray = Process.Start(info);
             if (xray is null) return 5;
             try { job.Add(xray); }
@@ -57,10 +59,8 @@ internal static class XrayHost
                 return 7;
             }
             // Xray's output can contain addresses, so it is drained and discarded.
-            xray.OutputDataReceived += (_, _) => { };
-            xray.ErrorDataReceived += (_, _) => { };
-            xray.BeginOutputReadLine();
-            xray.BeginErrorReadLine();
+            _ = xray.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            _ = xray.StandardError.BaseStream.CopyToAsync(Stream.Null);
 
             while (!xray.HasExited && !stop.WaitOne(500))
             {

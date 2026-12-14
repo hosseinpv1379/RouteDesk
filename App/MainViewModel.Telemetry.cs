@@ -23,6 +23,26 @@ internal sealed partial class MainViewModel
 {
     private readonly Stopwatch telemetryClock = Stopwatch.StartNew();
     private ActiveTelemetry? activeTelemetry;
+    private TrafficMeasurement xrayTraffic = new();
+    public event Action? XrayTrafficChanged;
+    public TrafficRate? XrayRate { get; private set; }
+    public TrafficAmount XrayTotal => xrayTraffic.Total;
+    private bool readingXray;
+
+    private async Task SampleXray(XrayTunnel tunnel)
+    {
+        if (readingXray) return;
+        readingXray = true;
+        try
+        {
+            var sample = await Task.Run(() => tunnel.ReadCounters(telemetryClock.Elapsed));
+            if (tunnel != xray || Status.State != TunnelState.Connected) return;
+            XrayRate = xrayTraffic.Update(sample).Rate;
+            if (activeSession is not null && sample is not null) activeSession.Traffic = XrayTotal;
+            XrayTrafficChanged?.Invoke();
+        }
+        finally { readingXray = false; }
+    }
     private TimeSpan lastTrafficSave;
     private bool trafficDirty;
 
@@ -146,7 +166,7 @@ internal sealed partial class MainViewModel
     {
         if (activeSession is not { } session) return;
         session.EndedUtc = DateTimeOffset.UtcNow;
-        session.Traffic = activeTelemetry is { HasCounterBaseline: true } active ? active.Measurement.Total : null;
+        if (activeTelemetry is { HasCounterBaseline: true } active) session.Traffic = active.Measurement.Total;
         Settings.Sessions.Insert(0, session);
         if (Settings.Sessions.Count > 20) Settings.Sessions.RemoveRange(20, Settings.Sessions.Count - 20);
         activeSession = null;
@@ -197,8 +217,13 @@ internal sealed partial class MainViewModel
 
     public async Task SampleTelemetry()
     {
-        if (Busy || Status.State != TunnelState.Connected ||
-            activeTelemetry is not { UsesVirtualAdapter: true, ReadingCounters: false } active) return;
+        if (Busy || Status.State != TunnelState.Connected) return;
+        if (xray is { } tunnel)
+        {
+            await SampleXray(tunnel);
+            return;
+        }
+        if (activeTelemetry is not { UsesVirtualAdapter: true, ReadingCounters: false } active) return;
 
         active.ReadingCounters = true;
         try

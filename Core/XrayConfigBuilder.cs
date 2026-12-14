@@ -60,7 +60,7 @@ public static class XrayConfigBuilder
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true,
+        WriteIndented = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
@@ -71,12 +71,28 @@ public static class XrayConfigBuilder
         if (mode == SplitMode.Include && paths.Count == 0) throw new ConfigException("NoPaths");
 
         if (mode == SplitMode.Full) paths = [];
-        var processPaths = new List<string>();
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        var normalized = new List<string>(paths.Count);
         foreach (string path in paths)
         {
-            bool folder = isDirectory?.Invoke(path) ?? (path.EndsWith('/') || path.EndsWith('\\') || Directory.Exists(path));
+            bool folder = path.EndsWith('/') || path.EndsWith('\\') || (isDirectory ?? Directory.Exists)(path);
             string value = XrayProcessPath.Normalize(path, folder);
-            if (!processPaths.Contains(value, StringComparer.Ordinal)) processPaths.Add(value);
+            if (unique.Add(value)) normalized.Add(value);
+        }
+
+        // Match Xray's case-sensitive folder prefixes. Keep the saved list and its order intact.
+        var lookup = unique.GetAlternateLookup<ReadOnlySpan<char>>();
+        var processPaths = new List<string>();
+        foreach (var value in normalized)
+        {
+            bool covered = false;
+            for (int i = 2; i < value.Length - 1; i++)
+                if (value[i] == '/' && lookup.Contains(value.AsSpan(0, i + 1)))
+                {
+                    covered = true;
+                    break;
+                }
+            if (!covered) processPaths.Add(value);
         }
 
         string adapterName = $"RouteDeskXray-{adapterId:N}";

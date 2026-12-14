@@ -44,10 +44,11 @@ internal sealed partial class MainViewModel
         }
     });
 
-    public Task TestXray(Profile[] profiles, Action<Profile, XrayHandshakeResult> report, CancellationToken token) =>
+    public Task TestXray(Profile[] profiles, Action<Profile, XrayHandshakeResult> report, CancellationToken token, bool download = false) =>
         Execute("XrayHandshake", async () =>
         {
             if (!XrayReady) throw new WireSockException("XrayMissing");
+            if (download && profiles.Length != 1) throw new ConfigException("SelectXrayServerFirst");
             using var job = new XrayHost.KillOnCloseJob();
             // The queue and progress callbacks stay on the UI thread. Only the probes run in the pool.
             var queue = new Queue<Profile>(profiles);
@@ -58,8 +59,9 @@ internal sealed partial class MainViewModel
                     XrayHandshakeResult result;
                     try
                     {
-                        result = await Task.Run(() => XrayHandshake.MeasureAsync(XrayTunnel.Executable,
-                            ReadXray(profile), job.Add, token), token);
+                        result = await Task.Run(() => download
+                            ? XrayHandshake.DownloadAsync(XrayTunnel.Executable, ReadXray(profile), job.Add, token)
+                            : XrayHandshake.MeasureAsync(XrayTunnel.Executable, ReadXray(profile), job.Add, token), token);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                     catch (Exception e) when (e is ConfigException or CryptographicException or JsonException or FormatException)
@@ -70,7 +72,8 @@ internal sealed partial class MainViewModel
                     report(profile, result);
                 }
             }
-            await Task.WhenAll(Enumerable.Range(0, Math.Min(4, profiles.Length)).Select(_ => Worker()));
+            var budget = XrayResources.Current(Settings.XrayResources, !Status.Offline);
+            await Task.WhenAll(Enumerable.Range(0, Math.Min(budget.ProbeWorkers, profiles.Length)).Select(_ => Worker()));
             if (token.IsCancellationRequested) Notice = "HandshakeCancelled";
         });
 }

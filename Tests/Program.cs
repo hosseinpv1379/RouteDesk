@@ -285,6 +285,41 @@ if (OperatingSystem.IsWindows())
     }
 }
 
+var eco = XrayResources.For(XrayResourceMode.Economy, 16, 16L << 30, false);
+var fast = XrayResources.For(XrayResourceMode.Performance, 16, 16L << 30, false);
+Check(eco is { ProbeWorkers: 1, Parallelism: 2, MemoryMiB: 128 } &&
+    fast is { ProbeWorkers: 4, Parallelism: null, MemoryMiB: 1024 }, "Bound resource presets on large machines");
+Check(XrayResources.For(XrayResourceMode.Balanced, 1, 0, false).ProbeWorkers == 1 &&
+    XrayResources.For(XrayResourceMode.Performance, 16, 16L << 30, true).ProbeWorkers == 1 &&
+    XrayResources.For(XrayResourceMode.Balanced, 8, 2L << 30, false).ProbeWorkers == 2,
+    "Throttle handshake concurrency for limited CPU, memory or active connections");
+var startBudget = new System.Diagnostics.ProcessStartInfo();
+eco.Apply(startBudget);
+Check(startBudget.Environment["GOMEMLIMIT"] == "128MiB" && startBudget.Environment["GOMAXPROCS"] == "2",
+    "Apply memory and CPU settings to the child process");
+var candidates = new[] { new Profile(), new Profile(), new Profile(), new Profile() };
+var delays = new Dictionary<Guid, XrayHandshakeResult>
+{
+    [candidates[0].Id] = new(HandshakeState.Success, 1),
+    [candidates[1].Id] = new(HandshakeState.Timeout, 2),
+    [candidates[2].Id] = new(HandshakeState.Success, 73)
+};
+Check(XrayServerSelection.Best(candidates.Skip(1), delays) == candidates[2] &&
+    XrayServerSelection.Best([candidates[1], candidates[3]], delays) is null,
+    "Select only the lowest successful handshake in the filtered group");
+foreach (var split in new[] { SplitMode.Include, SplitMode.Exclude })
+{
+    using var reduced = JsonDocument.Parse(XrayConfigBuilder.Build(realityNode, split,
+        ["C:/Games/A/sub/", "C:/Games/AB/client.exe", "C:/Games/A/", "C:/Games/A/", "C:/Games/A/sub/file.exe"],
+        Guid.Empty, _ => false));
+    var compactRule = reduced.RootElement.GetProperty("routing").GetProperty("rules").EnumerateArray()
+        .Single(r => r.TryGetProperty("process", out _));
+    Check(compactRule.GetProperty("process").EnumerateArray().Select(p => p.GetString())
+        .SequenceEqual(["C:/Games/AB/client.exe", "C:/Games/A/"]) &&
+        compactRule.GetProperty("outboundTag").GetString() == (split == SplitMode.Include ? "proxy" : "direct"),
+        $"Compact {split} nested paths without matching siblings");
+}
+
 string includeJson = XrayConfigBuilder.Build(realityNode, SplitMode.Include,
     [@"C:\Games\آزمایش\client.exe", @"C:\Games\آزمایش\client.exe", @"c:\games\آزمایش\CLIENT.EXE",
         @"C:\Games\آزمایش", @"C:\Games\آزمایش2", @"D:\Other\client.exe"],
@@ -306,11 +341,11 @@ using (var document = JsonDocument.Parse(includeJson))
         rules[1].GetProperty("ip").EnumerateArray().Any(ip => ip.GetString() == "fe80::/10") &&
         rules.GetArrayLength() == 4 && root.GetProperty("outbounds")[1].GetProperty("protocol").GetString() == "freedom",
         "Include routes loopback and LAN directly, then apps and a direct fallback");
-    Check(process.GetProperty("process").GetArrayLength() == 5 &&
-        process.GetProperty("process")[0].GetString() == "C:/Games/آزمایش/client.exe" &&
-        process.GetProperty("process")[1].GetString() == "C:/games/آزمایش/CLIENT.EXE" &&
-        process.GetProperty("process")[2].GetString() == "C:/Games/آزمایش/" &&
-        process.GetProperty("process")[3].GetString() == "C:/Games/آزمایش2/" &&
+    Check(process.GetProperty("process").GetArrayLength() == 4 &&
+        process.GetProperty("process")[0].GetString() == "C:/games/آزمایش/CLIENT.EXE" &&
+        process.GetProperty("process")[1].GetString() == "C:/Games/آزمایش/" &&
+        process.GetProperty("process")[2].GetString() == "C:/Games/آزمایش2/" &&
+        process.GetProperty("process")[3].GetString() == "D:/Other/client.exe" &&
         process.GetProperty("outboundTag").GetString() == "proxy" &&
         rules[lastRule].GetProperty("outboundTag").GetString() == "direct",
         "Generate Include process precedence, exact files and folder matching");
@@ -490,9 +525,11 @@ try
     Check(reloaded.Profiles[2].Id == xrayProfile.Id && reloaded.Profiles[2].Engine == ProfileEngine.Xray &&
         reloaded.Profiles[2].ProtectedConfig == xrayProfile.ProtectedConfig,
         "Persist the Xray engine type and protected profile payload");
+    settings.XrayResources = XrayResourceMode.Performance;
     settings.XrayRouting!.Mode = profile.Mode = SplitMode.Full;
     store.Save(settings);
     var fullSettings = store.Load();
+    Check(fullSettings.XrayResources == XrayResourceMode.Performance, "Persist resource mode");
     Check(fullSettings.XrayRouting is { Mode: SplitMode.Full } fullRouting && fullRouting.Paths.Single() == gameFolder &&
         fullSettings.Profiles[0].Mode == SplitMode.Full && fullSettings.Profiles[0].Paths.SequenceEqual(paths),
         "Both engines retain their split lists when saving whole-system mode");

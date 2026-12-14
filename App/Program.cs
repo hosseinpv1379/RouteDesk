@@ -15,9 +15,10 @@ internal static class Program
         if (args is ["--offline-setup", var operation, var architecture])
             return OfflineInstallation.Run(operation, architecture).GetAwaiter().GetResult();
 
-        if (args is [XrayTunnel.HostArgument, var config, var parent, var stop])
+        if (args is [XrayTunnel.HostArgument, var config, var parent, var stop, var mode])
         {
-            try { return XrayHost.Run(config, parent, stop); }
+            if (!Enum.TryParse<RouteDesk.Core.XrayResourceMode>(mode, out var resources) || !Enum.IsDefined(resources)) return 2;
+            try { return XrayHost.Run(config, parent, stop, resources); }
             catch (Exception) { return 1; }
         }
 

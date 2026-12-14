@@ -403,8 +403,13 @@ internal sealed partial class MainViewModel
 
         var link = ReadXray(profile);
         var adapterId = Guid.NewGuid();
-        var config = XrayConfigBuilder.Build(link, XrayRoutes.Mode, XrayRoutes.Paths, adapterId, Directory.Exists);
-        var tunnel = new XrayTunnel(config, adapterId, dataDirectory);
+        var mode = XrayRoutes.Mode;
+        var paths = XrayRoutes.Paths.ToArray();
+        var config = await Task.Run(() => XrayConfigBuilder.Build(link, mode, paths, adapterId,
+            path => !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Directory.Exists(path)));
+        var tunnel = new XrayTunnel(config, adapterId, dataDirectory, Settings.XrayResources);
+        xrayTraffic = new TrafficMeasurement();
+        XrayRate = null;
         xray = tunnel;
         try { await connectionState.Connect(tunnel, profile.WireSockName, networkLock: false, virtualAdapter: true); }
         finally { await ObserveXray(); }

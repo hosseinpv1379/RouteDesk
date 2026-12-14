@@ -94,6 +94,7 @@ internal sealed partial class MainWindow : Window
             }
         };
         vm.Changed += UpdateLive;
+        vm.XrayTrafficChanged += () => { if (IsVisible && XrayPage) UpdateXrayDetails(); };
         PreviewKeyDown += ShellKeys;
 
         Build();
@@ -896,6 +897,17 @@ internal sealed partial class MainWindow : Window
         appearance.Children.Add(Choices(["فارسی", "English"], vm.Persian ? 0 : 1,
             pick => Act(() => vm.Update(s => s.Language = pick == 0 ? "fa" : "en"))));
         Toggle(appearance, "Light", vm.Settings.LightTheme, value => vm.Update(s => s.LightTheme = value), true);
+
+        if (vm.XrayArchitectureSupported)
+        {
+            var resources = Card();
+            Heading(resources, "XrayResources");
+            resources.Children.Add(Choices([L("BalancedMode"), L("EconomyMode"), L("PerformanceMode")],
+                (int)vm.Settings.XrayResources, pick => Act(() => vm.Update(s => s.XrayResources = (XrayResourceMode)pick))));
+            var budget = XrayResources.Current(vm.Settings.XrayResources, !vm.Status.Offline);
+            Paragraph(resources, string.Format(CultureInfo.CurrentCulture, L("ResourceHint"), budget.MemoryMiB,
+                budget.Parallelism?.ToString(CultureInfo.CurrentCulture) ?? L("AutoCpu"), budget.ProbeWorkers));
+        }
 
         var launch = Card();
         Heading(launch, "LaunchOptions");

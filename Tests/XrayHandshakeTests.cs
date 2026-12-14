@@ -16,9 +16,10 @@ internal static class XrayHandshakeTests
         var request = new CertificateRequest("CN=" + XrayHandshake.Destination, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName(XrayHandshake.Destination);
+        names.AddDnsName(XrayHandshake.DownloadHost);
         request.CertificateExtensions.Add(names.Build());
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        foreach (string scenario in new[] { "success", "wrong certificate", "timeout", "cancel" })
+        foreach (string scenario in new[] { "success", "wrong certificate", "timeout", "cancel", "download", "redirect", "short" })
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var cancel = new CancellationTokenSource();
@@ -26,23 +27,25 @@ internal static class XrayHandshakeTests
             listener.Start();
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
             var profile = XrayLink.Parse($"http://127.0.0.1:{port}");
-            var options = new SslClientAuthenticationOptions { TargetHost = XrayHandshake.Destination };
-            if (scenario == "success")
+            bool download = scenario is "download" or "redirect" or "short";
+            var host = download ? XrayHandshake.DownloadHost : XrayHandshake.Destination;
+            var options = new SslClientAuthenticationOptions { TargetHost = host };
+            if (scenario == "success" || download)
                 options.RemoteCertificateValidationCallback = (_, peer, _, _) => certificate.Equals(peer);
             int pid = 0;
             var probe = XrayHandshake.RunAsync(executable, profile, process => pid = process.Id, options,
-                TimeSpan.FromSeconds(scenario == "timeout" ? 2 : 6), cancel.Token);
+                TimeSpan.FromSeconds(scenario == "timeout" ? 2 : 6), cancel.Token, download);
             try
             {
                 using var socket = await listener.AcceptTcpClientAsync(timeout.Token);
                 var stream = socket.GetStream();
                 using var reader = new StreamReader(stream, leaveOpen: true);
                 string? line = await reader.ReadLineAsync(timeout.Token);
-                if (line?.StartsWith("CONNECT " + XrayHandshake.Destination + ":443 ", StringComparison.Ordinal) != true)
+                if (line?.StartsWith("CONNECT " + host + ":443 ", StringComparison.Ordinal) != true)
                     throw new InvalidOperationException("Probe did not use the configured proxy");
                 while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
                 if (scenario == "cancel") cancel.Cancel();
-                if (scenario is "success" or "wrong certificate")
+                if (download || scenario is "success" or "wrong certificate")
                 {
                     await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), timeout.Token);
                     using var tls = new SslStream(stream, leaveInnerStreamOpen: true);
@@ -51,10 +54,27 @@ internal static class XrayHandshakeTests
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, timeout.Token);
                     }
                     catch (Exception e) when (scenario == "wrong certificate" && e is IOException or AuthenticationException) { }
+                    if (download)
+                    {
+                        using var http = new StreamReader(tls, leaveOpen: true);
+                        if (await http.ReadLineAsync(timeout.Token) != $"GET /__down?bytes={XrayHandshake.DownloadBytes} HTTP/1.1")
+                            throw new InvalidOperationException("Unexpected test request");
+                        while (await http.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
+                        string headers = scenario switch
+                        {
+                            "redirect" => "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0",
+                            "short" => "HTTP/1.1 200 OK\r\nContent-Length: 0",
+                            _ => $"HTTP/1.1 200 OK\r\nContent-Length: {XrayHandshake.DownloadBytes}"
+                        };
+                        await tls.WriteAsync(System.Text.Encoding.ASCII.GetBytes(headers + "\r\n\r\n"), timeout.Token);
+                        if (scenario == "download") await tls.WriteAsync(new byte[XrayHandshake.DownloadBytes], timeout.Token);
+                    }
                 }
                 var result = await probe;
                 check(scenario switch
                 {
+                    "download" => result is { State: HandshakeState.Success, DownloadBits: > 0, Milliseconds: null },
+                    "redirect" or "short" => result is { State: HandshakeState.Failed, DownloadBits: null },
                     "success" => result is { State: HandshakeState.Success, Milliseconds: > 0 },
                     "wrong certificate" => result is { State: HandshakeState.Failed, Milliseconds: null },
                     "timeout" => result.State == HandshakeState.Timeout,

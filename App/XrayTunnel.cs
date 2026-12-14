@@ -9,6 +9,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using RouteDesk.WireSock;
+using RouteDesk.Core;
+using CounterSample = RouteDesk.Core.CounterSample;
 
 namespace RouteDesk.App;
 
@@ -21,6 +23,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
     public const string HostArgument = "--xray-host";
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(25);
 
+    private readonly XrayResourceMode resources;
     private readonly string config;
     private readonly string adapterName;
     private readonly string workDirectory;
@@ -28,8 +31,9 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
     private readonly string stopName;
     private Process? host;
 
-    public XrayTunnel(string config, Guid adapterId, string dataDirectory)
+    public XrayTunnel(string config, Guid adapterId, string dataDirectory, XrayResourceMode resources)
     {
+        this.resources = resources;
         this.config = config;
         adapterName = AdapterName(adapterId);
         // "Tunnel-" folders are removed on the next start if RouteDesk exits before cleaning up.
@@ -81,6 +85,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
             info.ArgumentList.Add(configPath);
             info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             info.ArgumentList.Add(stopName);
+            info.ArgumentList.Add(resources.ToString());
             try { host = Process.Start(info) ?? throw new WireSockException("XrayStartFailed"); }
             catch (Win32Exception e) when (e.NativeErrorCode == 1223) { throw new WireSockException("XrayElevationDeclined"); }
 
@@ -114,8 +119,8 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         foreach (string arg in new[] { "run", "-test", "-c", configPath }) info.ArgumentList.Add(arg);
         using var process = Process.Start(info) ?? throw new WireSockException("XrayStartFailed");
         // Output can echo configuration values, so it is drained but never logged or shown.
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var error = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try { await process.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException)
@@ -143,13 +148,27 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         for (int attempt = 0; attempt < 20 && AdapterPresent(); attempt++) await Task.Delay(250);
     }
 
+    private NetworkInterface? adapter;
+
+    public CounterSample? ReadCounters(TimeSpan timestamp)
+    {
+        if (adapter is not { } current) return null;
+        try
+        {
+            var stats = current.GetIPStatistics();
+            return new CounterSample(current.Id, new TrafficAmount(stats.BytesReceived, stats.BytesSent), timestamp);
+        }
+        catch (NetworkInformationException) { return null; }
+    }
+
     private bool AdapterPresent()
     {
         try
         {
-            return NetworkInterface.GetAllNetworkInterfaces().Any(adapter =>
+            adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(adapter =>
                 adapter.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase) &&
                 adapter.OperationalStatus is OperationalStatus.Up or OperationalStatus.Unknown);
+            return adapter is not null;
         }
         catch (NetworkInformationException) { return false; }
     }
