@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using RouteDesk.Core;
 
 namespace RouteDesk.App;
 
@@ -154,7 +155,7 @@ internal static partial class InstalledGames
     private static void Add(IDictionary<string, InstalledGame> games, InstalledGame game)
     {
         if (game.Executables.Length == 0 || !Directory.Exists(game.InstallDirectory)) return;
-        games.TryAdd(game.Key, game);
+        games.TryAdd(game.Key, game with { Name = AppCatalog.RouteName(game.InstallDirectory, game.Name) });
     }
 
     [GeneratedRegex("(?im)^\\s*\\\"(?:[0-9]+|path)\\\"\\s*\\\"((?:\\\\.|[^\\\"])*)\\\"")]

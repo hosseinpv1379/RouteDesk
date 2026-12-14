@@ -62,7 +62,6 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    public bool Running => host is { HasExited: false } && AdapterPresent();
 
     public async Task Connect(string name, bool networkLock, bool virtualAdapter, string? fallbackConfigPath = null)
     {
@@ -72,7 +71,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         try
         {
             await File.WriteAllTextAsync(configPath, config, new UTF8Encoding(false));
-            await Validate(configPath);
+            await Task.Run(() => Validate(configPath));
 
             var info = new ProcessStartInfo(Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable path."))
             {
@@ -86,11 +85,11 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
             info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             info.ArgumentList.Add(stopName);
             info.ArgumentList.Add(resources.ToString());
-            try { host = Process.Start(info) ?? throw new WireSockException("XrayStartFailed"); }
+            try { host = await Task.Run(() => Process.Start(info)) ?? throw new WireSockException("XrayStartFailed"); }
             catch (Win32Exception e) when (e.NativeErrorCode == 1223) { throw new WireSockException("XrayElevationDeclined"); }
 
             var deadline = DateTime.UtcNow + StartTimeout;
-            while (!AdapterPresent())
+            while (!await Task.Run(AdapterPresent))
             {
                 if (host.HasExited) throw new WireSockException("XrayStartFailed");
                 if (DateTime.UtcNow > deadline)
@@ -98,7 +97,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
                     await Disconnect();
                     throw new WireSockException("XrayStartFailed");
                 }
-                await Task.Delay(300);
+                await Task.Delay(100);
             }
         }
         finally
@@ -133,8 +132,11 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
         if (process.ExitCode != 0) throw new WireSockException("XrayConfigRejected");
     }
 
-    public Task<TunnelStatus> Status() =>
-        Task.FromResult(new TunnelStatus(Running ? TunnelState.Connected : TunnelState.Disconnected));
+    public async Task<TunnelStatus> Status()
+    {
+        bool running = host is { HasExited: false } && await Task.Run(AdapterPresent);
+        return new TunnelStatus(running ? TunnelState.Connected : TunnelState.Disconnected);
+    }
 
     public async Task Disconnect()
     {
@@ -145,7 +147,7 @@ internal sealed class XrayTunnel : ITunnelAdapter, IDisposable
             try { await process.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException) { throw new WireSockException("DisconnectFailed"); }
         }
-        for (int attempt = 0; attempt < 20 && AdapterPresent(); attempt++) await Task.Delay(250);
+        for (int attempt = 0; attempt < 20 && await Task.Run(AdapterPresent); attempt++) await Task.Delay(250);
     }
 
     private NetworkInterface? adapter;

@@ -67,6 +67,13 @@ Check(AppCatalog.IsCovered(@"D:\Games\WarThunder", [@"d:\games\warthunder\"]) &&
     !AppCatalog.IsCovered(@"D:\Games\WarThunder", [@"D:\Games\WarThunder\launcher.exe"]),
     "Recognize folders that are already routed");
 
+Check(AppCatalog.RouteName(@"C:\Users\VIP\Apps\Discord.exe", "VIP") == "Discord.exe" &&
+    AppCatalog.RouteName("C:/Users/VIP/Games/War Thunder/", "vipnetworkvpn") == "War Thunder" &&
+    AppCatalog.RouteName(@"D:\Games\game.exe", "VIP Racing") == "VIP Racing",
+    "Route titles use executable or folder when metadata is a placeholder, preserving legitimate names");
+Check(AppCatalog.GameProfileName("Rocket League", "VIP") == "Rocket League - VIP" &&
+    AppCatalog.GameProfileName(new string('x', 65), new string('y', 50)).Length <= 70,
+    "Generated profiles show the game first and stay within the name limit");
 string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 string config = $"""
     [Interface]
@@ -370,6 +377,7 @@ using (var full = JsonDocument.Parse(XrayConfigBuilder.Build(tlsNode, SplitMode.
     Check(tun.GetProperty("dns").GetArrayLength() == 2 &&
         tun.GetProperty("autoSystemWfpBlockLeak")[0].GetString() == "dns" &&
         rules[1].GetProperty("port").GetInt32() == 53 && rules[1].GetProperty("outboundTag").GetString() == "dns" &&
+        dns.GetProperty("settings").GetProperty("rules")[0].GetProperty("action").GetString() == "direct" &&
         dns.GetProperty("settings").GetProperty("rewriteNetwork").GetString() == "tcp" &&
         dns.GetProperty("streamSettings").GetProperty("sockopt").GetProperty("dialerProxy").GetString() == "proxy",
         "Full Xray routes DNS through the VPN even with TCP-only proxies");
@@ -426,6 +434,7 @@ using (var probeConfig = JsonDocument.Parse(XrayConfigBuilder.BuildHandshake(rou
 if (args is ["--xray", var executable])
 {
     await XrayHandshakeTests.Run(executable, Check);
+    await XrayDnsTests.Run(executable, Check);
     foreach (var mode in new[] { SplitMode.Include, SplitMode.Exclude, SplitMode.Full })
     foreach (var node in new[] { realityNode, tlsNode, grpcNode, wsNode, vmessNode, trojanNode, ssNode, upgradeNode, xhttpNode,
         headerNode, hyNode, masqueNode, httpNode, socksNode, wgNode, vmUri, kcpNode, roundTrip, grouped.Servers[1], validatedSs2022, extraNode })

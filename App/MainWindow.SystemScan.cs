@@ -121,7 +121,7 @@ internal sealed partial class MainWindow
                 bool covered = AppCatalog.IsCovered(app.Folder, routed);
                 string detail = L("Category" + app.Category) + " · " + L("Source" + app.Source) +
                     (covered ? " · " + L("AlreadyRouted") : "");
-                return new DetectedAppRow(app, app.Name, detail, app.Folder, covered, item.Icon);
+                return new DetectedAppRow(app, AppCatalog.RouteName(app.Folder, app.Name), detail, app.Folder, covered, item.Icon);
             }).ToArray();
             loaded = true;
             Filter();

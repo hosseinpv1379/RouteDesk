@@ -589,16 +589,27 @@ internal sealed partial class MainWindow : Window
     private void RoutingChoices(StackPanel card, SplitMode mode, bool xray)
     {
         Heading(card, "RoutingMode");
-        var options = Choices([L("IncludeShort"), L("ExcludeShort"), L("FullShort")], (int)mode,
-            pick => Act(() => xray ? vm.SetXrayMode((SplitMode)pick) : vm.SetMode((SplitMode)pick)));
-        options.IsEnabled = vm.Status.Offline && !vm.Busy;
-        card.Children.Add(options);
-        Paragraph(card, L(mode switch
+        string Description(SplitMode value) => L(value switch
         {
             SplitMode.Include => xray ? "XrayInclude" : "Include",
             SplitMode.Exclude => "Exclude",
             _ => xray ? "XrayFull" : "WireGuardFull"
-        }));
+        });
+        var hint = Text(Description(mode), 14, muted);
+        hint.Margin = new Thickness(0, 0, 0, 11);
+        var options = Choices([L("IncludeShort"), L("ExcludeShort"), L("FullShort")], (int)mode,
+            async pick =>
+            {
+                var next = (SplitMode)pick;
+                if (vm.Busy || next == mode) return;
+                hint.Text = Description(next);
+                await Act(() => xray ? vm.SetXrayMode(next) : vm.SetMode(next),
+                    rebuild: mode == SplitMode.Full || next == SplitMode.Full);
+                if (!vm.IsError) mode = next;
+            });
+        options.IsEnabled = vm.Status.Offline && !vm.Busy;
+        card.Children.Add(options);
+        card.Children.Add(hint);
         if (!vm.Status.Offline) Paragraph(card, L("DisconnectForMode"));
     }
 
@@ -627,17 +638,24 @@ internal sealed partial class MainWindow : Window
         var scanStatus = Text(L("GameScan"), 12, muted);
         discovery.Children.Add(scanStatus);
         var refresh = MakeButton("Refresh", () => LoadInstalledGames(gameList, scanStatus, search.Text,
-            games => { detected = games; vm.CacheInstalledGames(games); }));
+            games => { detected = games; if (!vm.Busy) vm.CacheInstalledGames(games); }));
         discovery.Children.Insert(2, Row(refresh));
         search.TextChanged += (_, _) => RenderGames(gameList, scanStatus, search.Text, detected);
-        _ = LoadInstalledGames(gameList, scanStatus, "", games => { detected = games; vm.CacheInstalledGames(games); });
+        var expander = new Expander { Header = L("DetectedGames"), Content = discovery, Foreground = ink };
+        bool loaded = false;
+        expander.Expanded += async (_, _) =>
+        {
+            if (loaded) return;
+            loaded = true;
+            await LoadInstalledGames(gameList, scanStatus, search.Text, games => { detected = games; if (!vm.Busy) vm.CacheInstalledGames(games); });
+        };
 
         var routes = Card();
         Heading(routes, "Count");
         routes.Children.Add(Row(MakeButton("ScanSystem", PickDetected, true), MakeButton("AddApp", PickApps),
             MakeButton("AddFolder", PickFolder), MakeButton("Running", PickRunning)));
         Paragraph(routes, L("Drop"));
-        var list = MakeList(profile.Paths, 170);
+        var list = RouteList(profile.Paths);
         AutomationProperties.SetName(list, L("Count"));
         list.FlowDirection = FlowDirection.LeftToRight;
         list.AllowDrop = true;
@@ -653,12 +671,12 @@ internal sealed partial class MainWindow : Window
         routes.Children.Add(list);
         var remove = MakeButton("Remove", async () =>
         {
-            if (list.SelectedItem is string path) await Act(() => vm.RemovePath(path));
+            if (list.SelectedItem is RouteItem entry) await Act(() => vm.RemovePath(entry.Location));
         });
         remove.IsEnabled = false;
         list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedIndex >= 0;
         routes.Children.Add(Row(remove));
-        Card().Children.Add(new Expander { Header = L("DetectedGames"), Content = discovery, Foreground = ink });
+        Card().Children.Add(expander);
     }
 
     private async Task LoadInstalledGames(StackPanel host, TextBlock status, string query,
@@ -669,8 +687,9 @@ internal sealed partial class MainWindow : Window
         try
         {
             var games = await Task.Run(InstalledGames.Discover);
+            if (page != "Games" || !host.IsLoaded) return;
             publish?.Invoke(games);
-            if (page == "Games") RenderGames(host, status, query, games);
+            RenderGames(host, status, query, games);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -698,6 +717,7 @@ internal sealed partial class MainWindow : Window
             return;
         }
 
+        var templates = vm.WireGuardProfiles.ToArray();
         foreach (var game in matches)
         {
             preferences.TryGetValue(game.Key, out var preference);
@@ -718,35 +738,42 @@ internal sealed partial class MainWindow : Window
             AutomationProperties.SetName(folder, L("GameInstallFolder"));
             item.Children.Add(folder);
 
-            var templates = vm.Settings.Profiles.Where(profile => profile.Engine == ProfileEngine.WireGuard).ToArray();
+            var assigned = templates.FirstOrDefault(profile => profile.Id == preference?.ProfileId);
             if (templates.Length == 0)
                 Paragraph(item, L("NoWireGuardForGame"));
+            else if (assigned is not null)
+            {
+                Paragraph(item, $"{L("ChooseServer")} · {assigned.Name}");
+                Toggle(item, "GameAutoLifecycle", preference?.AutoConnect == true,
+                    enabled => vm.SetGameAutoLifecycle(game, enabled));
+                item.Children.Add(Row(MakeButton("OpenGameProfile", () => Act(() => vm.Select(assigned)))));
+            }
             else
             {
-                var selectedTemplate = templates.FirstOrDefault(profile => profile.Id == preference?.ProfileId);
-                if (selectedTemplate is null && vm.Selected is { Engine: ProfileEngine.WireGuard } selected)
-                    selectedTemplate = selected;
                 var choice = new ComboBox
                 {
-                    ItemsSource = templates,
-                    DisplayMemberPath = nameof(Profile.Name),
-                    SelectedItem = selectedTemplate ?? templates[0],
-                    MinHeight = 34,
-                    Margin = new Thickness(0, 5, 0, 4),
-                    MaxDropDownHeight = 180
+                    ItemsSource = templates, DisplayMemberPath = nameof(Profile.Name),
+                    SelectedIndex = -1, IsSynchronizedWithCurrentItem = false,
+                    MinHeight = 34, MaxDropDownHeight = 180, Margin = new Thickness(0, 5, 0, 4)
                 };
                 AutomationProperties.SetName(choice, L("ChooseServer"));
-                item.Children.Add(choice);
-                var assigned = templates.FirstOrDefault(profile => profile.Id == preference?.ProfileId);
-                Toggle(item, "GameAutoLifecycle", preference?.AutoConnect == true,
-                    enabled => Act(() => vm.SetGameAutoLifecycle(game, enabled)));
-                item.Children.Add(Row(MakeButton(assigned is null ? "CreateGameProfile" : "OpenGameProfile", async () =>
+                var prompt = Text(L("ChooseGameServer"), 13, muted);
+                prompt.VerticalAlignment = VerticalAlignment.Center;
+                prompt.Margin = new Thickness(10, 0, 30, 0);
+                prompt.IsHitTestVisible = false;
+                var picker = new Grid();
+                picker.Children.Add(choice);
+                picker.Children.Add(prompt);
+                item.Children.Add(picker);
+                var create = MakeButton("CreateGameProfile", () => choice.SelectedItem is Profile target
+                    ? Act(() => vm.CreateGameProfile(game, target.Id)) : Task.CompletedTask, true);
+                create.IsEnabled = false;
+                choice.SelectionChanged += (_, _) =>
                 {
-                    var target = assigned is null ? choice.SelectedItem as Profile : assigned;
-                    if (target is null) return;
-                    if (assigned is null) await Act(() => vm.CreateGameProfile(game, target.Id));
-                    else await Act(() => vm.Select(target));
-                }, assigned is null)));
+                    create.IsEnabled = choice.SelectedItem is Profile;
+                    prompt.Visibility = create.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
+                };
+                item.Children.Add(Row(create));
             }
             host.Children.Add(Tile(item, theme.Inset, new Thickness(13)));
         }
@@ -1378,6 +1405,29 @@ internal sealed partial class MainWindow : Window
             row.Children.Add(option);
         }
         return row;
+    }
+
+    private sealed record RouteItem(string Title, string Location);
+
+    private ListBox RouteList(IEnumerable<string> paths)
+    {
+        var list = MakeList(paths.Select(path => new RouteItem(AppCatalog.RouteName(path), path)).ToArray(), 205);
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        var panel = new FrameworkElementFactory(typeof(StackPanel));
+        panel.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding(nameof(RouteItem.Location)));
+        var title = new FrameworkElementFactory(typeof(TextBlock));
+        title.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+        title.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        title.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(RouteItem.Title)));
+        panel.AppendChild(title);
+        var path = new FrameworkElementFactory(typeof(TextBlock));
+        path.SetValue(TextBlock.FontSizeProperty, 11d);
+        path.SetValue(TextBlock.ForegroundProperty, muted);
+        path.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        path.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(RouteItem.Location)));
+        panel.AppendChild(path);
+        list.ItemTemplate = new DataTemplate(typeof(RouteItem)) { VisualTree = panel };
+        return list;
     }
 
     private ListBox MakeList(System.Collections.IEnumerable values, int height) => new()

@@ -27,7 +27,7 @@ internal sealed record RunningApp(string Name, string ExecutablePath, BitmapSour
             {
                 try
                 {
-                    if (process.MainModule?.FileName is { } path && WireGuardConfig.ValidPath(path) &&
+                    if (process.Id != Environment.ProcessId && process.MainModule?.FileName is { } path && WireGuardConfig.ValidPath(path) &&
                         Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
                         paths.Add(path);
                 }
@@ -46,10 +46,10 @@ internal sealed record RunningApp(string Name, string ExecutablePath, BitmapSour
         try
         {
             var description = FileVersionInfo.GetVersionInfo(path).FileDescription;
-            if (!string.IsNullOrWhiteSpace(description)) return description.Trim();
+            return AppCatalog.RouteName(path, description);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception) { }
-        return Path.GetFileNameWithoutExtension(path);
+        return AppCatalog.RouteName(path);
     }
 
     internal static BitmapSource FallbackIcon { get; } = SnapshotIcon(Drawing.SystemIcons.Application);

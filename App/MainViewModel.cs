@@ -110,8 +110,11 @@ internal sealed partial class MainViewModel
 
     public async Task Initialize(Func<IReadOnlyList<InstallPackageInfo>, bool> approve)
     {
-        try { CacheInstalledGames(await Task.Run(InstalledGames.Discover)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        if (Settings.GamePreferences.Any(p => p.AutoConnect && p.ProfileId is not null))
+        {
+            try { CacheInstalledGames(await Task.Run(InstalledGames.Discover)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        }
         await Execute("CheckEngine", async () =>
         {
             await Detect();
@@ -134,10 +137,13 @@ internal sealed partial class MainViewModel
     private async Task ObserveXray()
     {
         if (xray is null) return;
-        var status = await xray.Status();
+        var tunnel = xray;
+        long version = operationVersion;
+        var status = await tunnel.Status();
+        if (tunnel != xray || version != operationVersion) return;
         if (status.Offline)
         {
-            xray.Dispose();
+            tunnel.Dispose();
             xray = null;
         }
         SetStatus(status);
@@ -323,7 +329,7 @@ internal sealed partial class MainViewModel
         if (profile.Mode == SplitMode.Full) parsed = WireGuardConfig.Parse(config);
         SetStatus(await client.Status());
         if (!Status.Offline) throw new WireSockException("CheckOrDisconnect");
-        var (endpointAddress, beforeProbe) = await ProbeEndpoint(parsed.EndpointHost, attempts: 3, timeoutMilliseconds: 500);
+        var beforeTask = Task.Run(() => ProbeEndpoint(parsed.EndpointHost, attempts: 1, timeoutMilliseconds: 350));
 
         if (Settings.ManagedProfiles.Contains(profile.Id))
             await client.Delete(profile.WireSockName);
@@ -357,6 +363,8 @@ internal sealed partial class MainViewModel
 
         bool virtualAdapter = Settings.VirtualAdapter;
         bool networkLock = Settings.KillSwitch;
+        // Endpoint telemetry must not hold up the actual connection or count a late reply as pre-tunnel.
+        var (endpointAddress, beforeProbe) = beforeTask.IsCompletedSuccessfully ? await beforeTask : (null, null);
         try { await connectionState.Connect(client, profile.WireSockName, networkLock, virtualAdapter, fallbackPath); }
         finally
         {
@@ -370,16 +378,14 @@ internal sealed partial class MainViewModel
         if (Status.State == TunnelState.Connected)
         {
             activeTelemetry = new(profile, parsed, virtualAdapter, allowSharedName: virtualAdapter, networkLock);
-            var afterProbe = endpointAddress is null ? null : await TunnelTelemetry.MeasureEndpoint(endpointAddress,
-                attempts: 3, timeoutMilliseconds: 500);
             activeSession = new TunnelSessionRecord
             {
                 ProfileName = profile.Name,
                 EndpointHost = parsed.EndpointHost ?? "",
                 StartedUtc = DateTimeOffset.UtcNow,
-                Before = beforeProbe,
-                After = afterProbe
+                Before = beforeProbe
             };
+            if (endpointAddress is not null) _ = RecordAfterProbe(activeSession, endpointAddress);
         }
         Notice = "Connected";
     }
@@ -401,7 +407,7 @@ internal sealed partial class MainViewModel
         if (xray is not null) throw new WireSockException("CheckOrDisconnect");
         if (cli is not null && !(await cli.Status()).Offline) throw new WireSockException("CheckOrDisconnect");
 
-        var link = ReadXray(profile);
+        var link = await Task.Run(() => ReadXray(profile));
         var adapterId = Guid.NewGuid();
         var mode = XrayRoutes.Mode;
         var paths = XrayRoutes.Paths.ToArray();
@@ -513,7 +519,7 @@ internal sealed partial class MainViewModel
     });
 
     public Task RemoveXrayPath(string path) => Execute("RemovePath", () => { XrayRoutes.Paths.Remove(path); Save(); });
-    public Task SetXrayMode(SplitMode mode) => Execute("SplitMode", () => { XrayRoutes.Mode = mode; Save(); });
+    public Task SetXrayMode(SplitMode mode) => ChangeMode(mode, true);
 
     public Task Select(Profile? profile) => Execute("SelectProfile", () => SelectCore(profile));
 
@@ -586,7 +592,23 @@ internal sealed partial class MainViewModel
     });
 
     public Task RemovePath(string path) => Execute("RemovePath", () => { RequireProfile().Paths.Remove(path); Save(); });
-    public Task SetMode(SplitMode mode) => Execute("SplitMode", () => { RequireProfile().Mode = mode; Save(); });
+    public Task SetMode(SplitMode mode) => ChangeMode(mode, false);
+
+    private Task ChangeMode(SplitMode mode, bool xrayMode) => Execute("SplitMode", async () =>
+    {
+        if (!Status.Offline) throw new ConfigException("DisconnectForMode");
+        var profile = xrayMode ? null : RequireProfile();
+        var previous = profile?.Mode ?? XrayRoutes.Mode;
+        if (previous == mode) return;
+        void Apply(SplitMode value)
+        {
+            if (profile is null) XrayRoutes.Mode = value;
+            else profile.Mode = value;
+        }
+        Apply(mode);
+        try { await Task.Run(Save); }
+        catch { Apply(previous); throw; }
+    });
     public Task Update(Action<Settings> update) => Execute("UpdateSettings", () => { update(Settings); Save(); });
 
     public Task SetGameFavorite(string key, string name, bool favorite) => Execute("GameFavorite", () =>
@@ -628,9 +650,15 @@ internal sealed partial class MainViewModel
         gameMonitorBusy = true;
         try
         {
-            bool running = installedGames.Any(game => Settings.GamePreferences.Any(preference =>
-                preference.Key == game.Key && preference.AutoConnect && preference.ProfileId is not null) &&
-                IsGameRunning(game.Executables));
+            long version = operationVersion;
+            var enabled = Settings.GamePreferences.Where(p => p.AutoConnect && p.ProfileId is not null)
+                .Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var watched = installedGames.Where(g => enabled.Contains(g.Key)).ToArray();
+            InstalledGame? game;
+            try { game = watched.Length == 0 ? null : await Task.Run(() => FindRunningGame(watched)); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return; }
+            if (version != operationVersion || XrayActive || Busy) return;
+            bool running = game is not null;
             if (gameConnectSuppressed)
             {
                 if (!running) gameConnectSuppressed = false;
@@ -649,12 +677,9 @@ internal sealed partial class MainViewModel
                 else if (Status.Offline) gameManagedProfileId = null;
                 return;
             }
-            if (!running || !Status.Offline) return;
-            var game = installedGames.FirstOrDefault(item => Settings.GamePreferences.Any(preference =>
-                preference.Key == item.Key && preference.AutoConnect && preference.ProfileId is not null) &&
-                IsGameRunning(item.Executables));
-            if (game is null) return;
-            var gamePreference = Settings.GamePreferences.First(item => item.Key == game.Key && item.AutoConnect);
+            if (game is null || !Status.Offline) return;
+            var gamePreference = Settings.GamePreferences.First(item =>
+                item.Key.Equals(game.Key, StringComparison.OrdinalIgnoreCase) && item.AutoConnect);
             var profile = Settings.Profiles.FirstOrDefault(item => item.Id == gamePreference.ProfileId && item.Engine == ProfileEngine.WireGuard);
             if (profile is null) return;
             await Execute("GameAutoConnect", async () =>
@@ -667,25 +692,24 @@ internal sealed partial class MainViewModel
         finally { gameMonitorBusy = false; }
     }
 
-    private static bool IsGameRunning(IEnumerable<string> executables)
+    private static InstalledGame? FindRunningGame(InstalledGame[] watched)
     {
-        foreach (string executable in executables)
+        var names = watched.SelectMany(game => game.Executables)
+            .Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var process in Process.GetProcesses())
         {
-            string processName = Path.GetFileNameWithoutExtension(executable);
-            try
+            using (process)
             {
-                foreach (var process in Process.GetProcessesByName(processName))
+                try
                 {
-                    using (process)
-                    {
-                        try { if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase)) return true; }
-                        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
-                    }
+                    if (names.Contains(process.ProcessName) && process.MainModule?.FileName is { } path)
+                        running.Add(path);
                 }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
             }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
-        return false;
+        return watched.FirstOrDefault(game => game.Executables.Any(running.Contains));
     }
 
     public Task CreateGameProfile(InstalledGame game, Guid templateId) => Execute("CreateGameProfile", () =>
@@ -704,14 +728,9 @@ internal sealed partial class MainViewModel
             throw new ConfigException("GameInstallMissing");
         var template = Settings.Profiles.FirstOrDefault(profile => profile.Id == templateId &&
             profile.Engine == ProfileEngine.WireGuard) ?? throw new ConfigException("SelectProfileFirst");
-        string suffix = game.Name.Trim();
-        if (suffix.Length > 52) suffix = suffix[..52];
-        string prefix = template.Name.Trim();
-        int prefixLimit = Math.Max(1, 69 - suffix.Length);
-        if (prefix.Length > prefixLimit) prefix = prefix[..prefixLimit];
         var profile = new Profile
         {
-            Name = $"{prefix} - {suffix}",
+            Name = AppCatalog.GameProfileName(game.Name, template.Name),
             Engine = ProfileEngine.WireGuard,
             ProtectedConfig = template.ProtectedConfig,
             Mode = SplitMode.Include,

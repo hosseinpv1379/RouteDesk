@@ -101,7 +101,7 @@ internal sealed partial class MainWindow
 
     private Task XrayPrimaryAction()
     {
-        if (vm.XrayActive) return Act(vm.Disconnect);
+        if (vm.XrayActive) return Act(vm.Disconnect, rebuild: page != "Xray");
         if (!vm.Status.Offline) return Task.CompletedTask;
         if (vm.SelectedXray is null) return ImportXrayLinks();
         if (NeedsXrayRoutes) return page == "XrayApps" ? PickApps() : Navigate("XrayApps");
@@ -116,7 +116,7 @@ internal sealed partial class MainWindow
             await Act(vm.AcceptXrayUdpRisk, rebuild: false);
             if (!vm.Settings.XrayUdpRiskAccepted) return;
         }
-        await Act(vm.ConnectXray);
+        await Act(vm.ConnectXray, rebuild: page != "Xray");
     }
 
     private readonly Dictionary<Guid, double> downloads = new();
@@ -486,7 +486,7 @@ internal sealed partial class MainWindow
         card.Children.Add(Row(MakeButton("ScanSystem", PickDetected, true), MakeButton("AddApp", PickApps),
             MakeButton("AddFolder", PickFolder), MakeButton("Running", PickRunning)));
         Paragraph(card, L("Drop"));
-        var list = MakeList(routes.Paths, 170);
+        var list = RouteList(routes.Paths);
         AutomationProperties.SetName(list, L("XrayApps"));
         list.FlowDirection = FlowDirection.LeftToRight;
         list.AllowDrop = true;
@@ -502,7 +502,7 @@ internal sealed partial class MainWindow
         card.Children.Add(list);
         var remove = MakeButton("Remove", async () =>
         {
-            if (list.SelectedItem is string path) await Act(() => vm.RemoveXrayPath(path));
+            if (list.SelectedItem is RouteItem entry) await Act(() => vm.RemoveXrayPath(entry.Location));
         });
         remove.IsEnabled = false;
         list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedIndex >= 0;

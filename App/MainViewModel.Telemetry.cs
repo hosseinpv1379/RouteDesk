@@ -66,6 +66,12 @@ internal sealed partial class MainViewModel
         }
     }
 
+    private async Task RecordAfterProbe(TunnelSessionRecord session, IPAddress address)
+    {
+        var result = await TunnelTelemetry.MeasureEndpoint(address, attempts: 1, timeoutMilliseconds: 350);
+        if (activeSession == session) session.After = result;
+    }
+
     public bool TracksConnection => activeTelemetry is not null;
     public string? MeasuredProfile => activeTelemetry?.Profile.Name;
     public int? TunnelMtu => activeTelemetry is { } active && ReadTunnel(active) is { } sample

@@ -132,6 +132,28 @@ public static class AppCatalog
         @"prerequisites?|uninstall|update(r)?|helper|services?|crash ?report(er)?|overlay)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    public static string RouteName(string path, string? description = null)
+    {
+        string trimmed = path.TrimEnd('/', '\\');
+        string leaf = trimmed[(trimmed.LastIndexOfAny(['/', '\\']) + 1)..];
+        if (leaf.Length == 0) return path;
+        string? title = description?.Trim();
+        if (string.IsNullOrEmpty(title) || title.Equals("VIP", StringComparison.OrdinalIgnoreCase) ||
+            title.Equals("vipnetworkvpn", StringComparison.OrdinalIgnoreCase) ||
+            title.Equals(leaf, StringComparison.OrdinalIgnoreCase)) return leaf;
+        return title;
+    }
+
+    public static string GameProfileName(string game, string server)
+    {
+        string title = game.Trim();
+        if (title.Length > 52) title = title[..52].TrimEnd();
+        string suffix = server.Trim();
+        int remaining = 70 - title.Length - 3;
+        if (suffix.Length > remaining) suffix = suffix[..remaining].TrimEnd();
+        return $"{title} - {suffix}";
+    }
+
     public static CatalogApp? Match(string displayName) =>
         string.IsNullOrWhiteSpace(displayName) ? null : Known.FirstOrDefault(app => app.MatchesDisplayName(displayName));
 

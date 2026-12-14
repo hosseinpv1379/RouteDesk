@@ -124,7 +124,13 @@ public static class XrayConfigBuilder
             {
                 ["tag"] = "dns",
                 ["protocol"] = "dns",
-                ["settings"] = new JsonObject { ["rewriteAddress"] = "1.1.1.1", ["rewritePort"] = 53, ["rewriteNetwork"] = "tcp" },
+                ["settings"] = new JsonObject
+                {
+                    ["rewriteAddress"] = "1.1.1.1", ["rewritePort"] = 53, ["rewriteNetwork"] = "tcp",
+                    // Without a matching DNS rule A/AAAA go to the built-in resolver instead of the relay.
+                    // "direct" here applies the DNS rewrite. dialerProxy still carries the connection.
+                    ["rules"] = JsonArrayOf(new JsonObject { ["action"] = "direct" })
+                },
                 ["streamSettings"] = new JsonObject { ["sockopt"] = new JsonObject { ["dialerProxy"] = "proxy" } }
             });
         }
