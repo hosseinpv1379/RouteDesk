@@ -100,7 +100,7 @@ internal sealed partial class MainWindow
         dialog.Loaded += async (_, _) =>
         {
             search.Focus();
-            var routed = vm.Selected?.Paths.ToArray() ?? Array.Empty<string>();
+            var routed = CurrentRoutes.ToArray();
             (DetectedApp App, BitmapSource Icon)[] apps;
             // Icons are read on the scan thread; ReadIcon returns frozen bitmaps that the UI thread can use.
             try
@@ -128,7 +128,7 @@ internal sealed partial class MainWindow
         };
 
         if (dialog.ShowDialog() == true && selected.Count > 0)
-            await Act(() => vm.AddPaths(selected.Select(row => row.Folder).ToArray()));
+            await Act(() => AddRoutes(selected.Select(row => row.Folder).ToArray()));
     }
 
     private DataTemplate DetectedAppTemplate()

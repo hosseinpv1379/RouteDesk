@@ -86,7 +86,7 @@ internal sealed partial class MainWindow
         };
 
         if (dialog.ShowDialog() == true)
-            await Act(() => vm.AddPaths(apps.Where(selected.Contains).Select(app => app.ExecutablePath).ToArray()));
+            await Act(() => AddRoutes(apps.Where(selected.Contains).Select(app => app.ExecutablePath).ToArray()));
     }
 
     private DataTemplate RunningAppTemplate()

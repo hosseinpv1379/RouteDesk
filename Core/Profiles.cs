@@ -17,7 +17,26 @@ public sealed class Profile
     public List<string> Paths { get; set; } = [];
     public SplitMode Mode { get; set; }
     public TrafficAmount MeasuredTraffic { get; set; }
+    /// <summary>The Xray subscription this server came from; refreshing the subscription replaces these servers.</summary>
+    public Guid? SubscriptionId { get; set; }
     public string WireSockName => $"RouteDesk_{Id:N}";
+}
+
+public sealed class XraySubscription
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    // The URL usually carries an access token, so it is stored DPAPI-protected like server configs.
+    public string ProtectedUrl { get; set; } = "";
+    public DateTimeOffset? UpdatedUtc { get; set; }
+    public int ServerCount { get; set; }
+}
+
+/// <summary>Apps routed through Xray. Shared by every Xray server so switching or refreshing servers keeps the list.</summary>
+public sealed class XrayRouting
+{
+    public SplitMode Mode { get; set; }
+    public List<string> Paths { get; set; } = [];
 }
 
 public sealed class GamePreference
@@ -55,11 +74,33 @@ public sealed class Settings
     // Set once the user confirms the known Xray Windows UDP routing issue (XTLS/Xray-core#7533) before the first Xray connect.
     public bool XrayUdpRiskAccepted { get; set; }
     public Guid? SelectedId { get; set; }
+    public Guid? SelectedXrayId { get; set; }
+    public List<XraySubscription> Subscriptions { get; set; } = [];
+    public XrayRouting? XrayRouting { get; set; }
     public Guid? PendingUpdateProfileId { get; set; }
     public List<Profile> Profiles { get; set; } = [];
     public List<GamePreference> GamePreferences { get; set; } = [];
     public List<TunnelSessionRecord> Sessions { get; set; } = [];
     public HashSet<Guid> ManagedProfiles { get; set; } = [];
+
+    public void MigrateXraySettings()
+    {
+        if (Profiles.FirstOrDefault(p => p.Id == SelectedId) is { Engine: ProfileEngine.Xray } legacy)
+        {
+            SelectedXrayId ??= legacy.Id;
+            SelectedId = null;
+            // Do not automatically connect a different WireGuard profile after upgrading.
+            AutoConnect = false;
+        }
+        if (XrayRouting is not null) return;
+        var servers = Profiles.Where(p => p.Engine == ProfileEngine.Xray);
+        var source = servers.FirstOrDefault(p => p.Id == SelectedXrayId) ?? servers.FirstOrDefault();
+        XrayRouting = new XrayRouting
+        {
+            Mode = source?.Mode ?? SplitMode.Include,
+            Paths = source is null ? [] : [.. source.Paths]
+        };
+    }
 }
 
 public sealed class SettingsStore(string file)

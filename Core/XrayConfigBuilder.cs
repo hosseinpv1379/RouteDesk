@@ -67,8 +67,7 @@ public static class XrayConfigBuilder
     public static string Build(XrayLinkConfig profile, SplitMode mode, IReadOnlyList<string> paths,
         Guid adapterId, Func<string, bool>? isDirectory = null)
     {
-        if (profile.Port is < 1 or > 65535 || !Guid.TryParseExact(profile.Id, "D", out _))
-            throw new ConfigException("BadVlessLink");
+        var proxy = ServerOutbound(profile);
         if (mode == SplitMode.Include && paths.Count == 0) throw new ConfigException("NoPaths");
 
         var processPaths = new List<string>();
@@ -80,31 +79,6 @@ public static class XrayConfigBuilder
         }
 
         string adapterName = $"RouteDeskXray-{adapterId:N}";
-        JsonObject securitySettings = profile.Security == XraySecurity.Reality
-            ? new JsonObject
-            {
-                ["serverName"] = profile.ServerName,
-                ["fingerprint"] = profile.Fingerprint ?? "chrome",
-                ["publicKey"] = profile.PublicKey,
-                ["shortId"] = profile.ShortId ?? "",
-                ["spiderX"] = profile.SpiderX
-            }
-            : new JsonObject
-            {
-                ["serverName"] = profile.ServerName,
-                ["fingerprint"] = profile.Fingerprint,
-                ["alpn"] = profile.Alpn is null ? null : StringArray(profile.Alpn)
-            };
-
-        string security = profile.Security == XraySecurity.Reality ? "reality" : "tls";
-        var streamSettings = new JsonObject
-        {
-            ["network"] = "raw",
-            ["security"] = security,
-            ["tlsSettings"] = profile.Security == XraySecurity.Tls ? securitySettings : null,
-            ["realitySettings"] = profile.Security == XraySecurity.Reality ? securitySettings : null
-        };
-
         var rules = new List<JsonNode?>
         {
             new JsonObject { ["type"] = "field", ["inboundTag"] = StringArray("tun-in"), ["ip"] = StringArray(LoopbackAddresses), ["outboundTag"] = "direct" },
@@ -152,24 +126,7 @@ public static class XrayConfigBuilder
                     }
                 }),
             ["outbounds"] = JsonArrayOf(
-                new JsonObject
-                {
-                    ["tag"] = "proxy",
-                    ["protocol"] = "vless",
-                    ["settings"] = new JsonObject
-                    {
-                        ["vnext"] = JsonArrayOf(
-                            new JsonObject
-                            {
-                                ["address"] = profile.Address,
-                                ["port"] = profile.Port,
-                                ["users"] = JsonArrayOf(
-                                    new JsonObject { ["id"] = profile.Id, ["encryption"] = "none", ["flow"] = profile.Flow })
-                            }
-                        )
-                    },
-                    ["streamSettings"] = streamSettings
-                },
+                proxy,
                 new JsonObject { ["tag"] = "direct", ["protocol"] = "freedom" },
                 new JsonObject
                 {
@@ -184,6 +141,150 @@ public static class XrayConfigBuilder
         };
 
         return config.ToJsonString(JsonOptions);
+    }
+
+    // A fixed-destination loopback relay. No TUN, system DNS changes or direct fallback.
+    public static string BuildHandshake(XrayLinkConfig profile, int port, string destination)
+    {
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        return JsonSerializer.Serialize(new
+        {
+            log = new { loglevel = "none", access = "none" },
+            inbounds = new[] { new
+            {
+                listen = "127.0.0.1", port, protocol = "dokodemo-door",
+                settings = new { address = destination, port = 443, network = "tcp" }
+            } },
+            outbounds = new[] { ServerOutbound(profile) }
+        });
+    }
+
+    private static JsonObject ServerOutbound(XrayLinkConfig profile)
+    {
+        if (profile.Outbound is null && (profile.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(profile.Address) ||
+            (profile.Protocol is XrayProtocol.Vless or XrayProtocol.Vmess && !Guid.TryParseExact(profile.Id, "D", out _)) ||
+            (profile.Protocol is XrayProtocol.Trojan or XrayProtocol.Shadowsocks && string.IsNullOrEmpty(profile.Password))))
+            throw new ConfigException("BadXrayLink");
+        return profile.Outbound is { } outbound ? XrayOutbound.Build(outbound) : ProxyOutbound(profile, StreamSettings(profile));
+    }
+
+    private static JsonObject ProxyOutbound(XrayLinkConfig profile, JsonObject streamSettings)
+    {
+        JsonObject settings = profile.Protocol switch
+        {
+            XrayProtocol.Vless => new JsonObject
+            {
+                ["vnext"] = JsonArrayOf(new JsonObject
+                {
+                    ["address"] = profile.Address,
+                    ["port"] = profile.Port,
+                    ["users"] = JsonArrayOf(new JsonObject { ["id"] = profile.Id, ["encryption"] = profile.Encryption ?? "none", ["flow"] = profile.Flow })
+                })
+            },
+            XrayProtocol.Vmess => new JsonObject
+            {
+                ["vnext"] = JsonArrayOf(new JsonObject
+                {
+                    ["address"] = profile.Address,
+                    ["port"] = profile.Port,
+                    ["users"] = JsonArrayOf(new JsonObject { ["id"] = profile.Id, ["security"] = profile.Method ?? "auto" })
+                })
+            },
+            XrayProtocol.Trojan => new JsonObject
+            {
+                ["servers"] = JsonArrayOf(new JsonObject
+                {
+                    ["address"] = profile.Address, ["port"] = profile.Port, ["password"] = profile.Password
+                })
+            },
+            XrayProtocol.Shadowsocks => new JsonObject
+            {
+                ["servers"] = JsonArrayOf(new JsonObject
+                {
+                    ["address"] = profile.Address, ["port"] = profile.Port,
+                    ["method"] = profile.Method, ["password"] = profile.Password
+                })
+            },
+            _ => throw new ConfigException("UnsupportedXrayProtocol")
+        };
+        return new JsonObject
+        {
+            ["tag"] = "proxy",
+            ["protocol"] = profile.Protocol switch
+            {
+                XrayProtocol.Vless => "vless",
+                XrayProtocol.Vmess => "vmess",
+                XrayProtocol.Trojan => "trojan",
+                _ => "shadowsocks"
+            },
+            ["settings"] = settings,
+            ["streamSettings"] = streamSettings
+        };
+    }
+
+    private static JsonObject StreamSettings(XrayLinkConfig profile)
+    {
+        string network = profile.Network is "kcp" or "ws" or "grpc" or "httpupgrade" or "xhttp" ? profile.Network : "raw";
+        var stream = new JsonObject
+        {
+            ["network"] = network,
+            ["security"] = profile.Security switch
+            {
+                XraySecurity.Reality => "reality",
+                XraySecurity.Tls => "tls",
+                _ => "none"
+            }
+        };
+        if (profile.Security == XraySecurity.Reality)
+            stream["realitySettings"] = new JsonObject
+            {
+                ["serverName"] = profile.ServerName,
+                ["fingerprint"] = profile.Fingerprint ?? "chrome",
+                ["publicKey"] = profile.PublicKey,
+                ["shortId"] = profile.ShortId ?? "",
+                ["spiderX"] = profile.SpiderX
+            };
+        else if (profile.Security == XraySecurity.Tls)
+            stream["tlsSettings"] = new JsonObject
+            {
+                // Without an explicit SNI, TLS verifies the certificate against the host header or server address.
+                ["serverName"] = profile.ServerName ?? profile.Host ?? profile.Address,
+                ["fingerprint"] = profile.Fingerprint,
+                ["alpn"] = profile.Alpn is null ? null : StringArray(profile.Alpn)
+            };
+
+        switch (network)
+        {
+            case "raw" when profile.HttpHeader:
+                var request = new JsonObject { ["path"] = StringArray(profile.Path ?? "/") };
+                if (profile.Host is not null) request["headers"] = new JsonObject { ["Host"] = StringArray(profile.Host) };
+                stream["rawSettings"] = new JsonObject
+                {
+                    ["header"] = new JsonObject { ["type"] = "http", ["request"] = request }
+                };
+                break;
+            case "ws":
+                stream["wsSettings"] = new JsonObject { ["path"] = profile.Path ?? "/", ["host"] = profile.Host };
+                break;
+            case "httpupgrade":
+                stream["httpupgradeSettings"] = new JsonObject { ["path"] = profile.Path ?? "/", ["host"] = profile.Host };
+                break;
+            case "xhttp":
+                stream["xhttpSettings"] = new JsonObject
+                {
+                    ["path"] = profile.Path ?? "/", ["host"] = profile.Host, ["mode"] = profile.Mode ?? "auto",
+                    ["extra"] = profile.XhttpExtra is { } extra ? JsonSerializer.SerializeToNode(extra) : null
+                };
+                break;
+            case "grpc":
+                stream["grpcSettings"] = new JsonObject
+                {
+                    ["serviceName"] = profile.ServiceName ?? "", ["authority"] = profile.Host,
+                    ["multiMode"] = profile.Mode == "multi"
+                };
+                break;
+        }
+        return stream;
     }
 
     private static JsonArray StringArray(params string[] values) =>

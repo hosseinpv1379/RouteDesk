@@ -65,6 +65,7 @@ internal sealed partial class MainWindow : Window
     public MainWindow(MainViewModel model, bool startInTray, bool initialize = true)
     {
         vm = model;
+        if (vm.Selected is null && vm.SelectedXray is not null) page = "Xray";
         this.startInTray = startInTray;
         Title = "RouteDesk";
         Width = 1120;
@@ -98,7 +99,7 @@ internal sealed partial class MainWindow : Window
             if (args.Key == Key.G && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
             {
                 args.Handled = true;
-                _ = Act(PrimaryAction);
+                _ = XrayPage ? XrayPrimaryAction() : PrimaryAction();
             }
         };
 
@@ -230,7 +231,7 @@ internal sealed partial class MainWindow : Window
         var navButtons = new StackPanel();
         sidebar.Children.Add(navButtons);
         foreach (var (item, icon) in new[] { ("Home", "\uE80F"), ("Games", "\uE7FC"),
-                     ("Servers", "\uE968"), ("Network", "\uE774"), ("Logs", "\uE9D9"), ("Settings", "\uE713") })
+                     ("Servers", "\uE968"), ("Xray", "\uE909"), ("Network", "\uE774"), ("Logs", "\uE9D9"), ("Settings", "\uE713") })
         {
             var button = MakeButton(item, () => Navigate(item));
             button.Style = item == page ? theme.SelectedNavigation : theme.Navigation;
@@ -251,6 +252,7 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(noticeBar, Dock.Bottom);
         area.Children.Add(noticeBar);
 
+        xrayServer = xrayHint = null;
         state = null;
         external = null;
         connectionAction = null;
@@ -268,6 +270,7 @@ internal sealed partial class MainWindow : Window
         switch (page)
         {
             case "Servers": Profiles(); break;
+            case "Xray": XrayTab(); break;
             case "Games": GamesAndApps(); break;
             case "Network": NetworkAnalyzer(); break;
             case "Logs": Activity(); break;
@@ -292,7 +295,7 @@ internal sealed partial class MainWindow : Window
 
     private void Home()
     {
-        if (!vm.Ready && vm.Selected?.Engine != ProfileEngine.Xray)
+        if (!vm.Ready && !vm.XrayActive)
         {
             Onboarding();
             var card = Card();
@@ -313,7 +316,7 @@ internal sealed partial class MainWindow : Window
             return;
         }
 
-        if (vm.Settings.Profiles.Count == 0)
+        if (!vm.XrayActive && !vm.WireGuardProfiles.Any())
         {
             Onboarding();
             AddSessionHistory();
@@ -349,8 +352,7 @@ internal sealed partial class MainWindow : Window
         if (vm.Selected?.Engine == ProfileEngine.WireGuard && vm.Status.Offline &&
             !vm.SelectedEngineReady && vm.ConnectionBlockReason is { } blockReason)
             Paragraph(controls, L(blockReason));
-        if (vm.Selected?.Engine == ProfileEngine.Xray)
-            Paragraph(controls, L(XrayNoteKey));
+        if (vm.XrayActive) Paragraph(controls, L(XrayNoteKey));
 
         diagram = new TunnelDiagram(theme) { MinHeight = 140, IsHitTestVisible = false,
             FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(9, 0, 0, 0) };
@@ -363,12 +365,12 @@ internal sealed partial class MainWindow : Window
         var metrics = new Grid();
         for (int i = 0; i < 3; i++)
             metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Metric(metrics, 0, "\uE8A5", "Active", vm.Selected?.Name ?? L("NoProfile"));
+        Metric(metrics, 0, "\uE8A5", "Active", (vm.XrayActive ? vm.ActiveXrayName : vm.Selected?.Name) ?? L("NoProfile"));
         external = Metric(metrics, 1, "\uE774", "External", L("UnknownMetric"));
         external.FlowDirection = FlowDirection.LeftToRight;
-        Metric(metrics, 2, "\uE968", "Count", (vm.Selected?.Paths.Count ?? 0).ToString());
+        Metric(metrics, 2, "\uE968", "Count", (vm.XrayActive ? vm.XrayRoutes.Paths.Count : vm.Selected?.Paths.Count ?? 0).ToString());
         body.Children.Add(metrics);
-        if (vm.Selected?.Engine != ProfileEngine.Xray || vm.TracksConnection) AddTelemetry();
+        if (!vm.XrayActive) AddTelemetry();
         AddSessionHistory();
     }
 
@@ -497,34 +499,21 @@ internal sealed partial class MainWindow : Window
 
     private Task PrimaryAction() => PrimaryKey switch
     {
-        "ChooseProfile" => Navigate("Profiles"),
-        "ChooseRoutes" => Navigate("Routes"),
+        "ChooseProfile" => Navigate("Servers"),
+        "ChooseRoutes" => Navigate("Games"),
         "Disconnect" => Act(vm.Disconnect),
-        _ => ConnectWithConsent()
+        _ => Act(vm.Connect)
     };
 
     private string XrayNoteKey => !vm.XrayArchitectureSupported ? "UnsupportedXrayArchitecture" :
         !vm.XrayReady ? "XrayMissing" : "XrayUdpNote";
 
-    // The first Xray connection needs the user's informed consent to the known UDP routing issue.
-    private async Task ConnectWithConsent()
-    {
-        if (vm.Selected?.Engine == ProfileEngine.Xray && !vm.Settings.XrayUdpRiskAccepted)
-        {
-            if (!Confirm("XrayUdpRisk")) return;
-            await Act(vm.AcceptXrayUdpRisk, rebuild: false);
-            if (!vm.Settings.XrayUdpRiskAccepted) return;
-        }
-        await Act(vm.Connect);
-    }
-
     private void Profiles()
     {
         var card = Card();
-        card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText),
-            VlessImportButton()));
-        if (!vm.XrayArchitectureSupported) Paragraph(card, L("UnsupportedXrayArchitecture"));
-        if (vm.Settings.Profiles.Count == 0)
+        card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
+        Paragraph(card, L("XrayMovedNote"));
+        if (!vm.WireGuardProfiles.Any())
         {
             card.Children.Add(EmptyState("\uE8A5", "NoProfile", "ImportHint"));
             return;
@@ -565,7 +554,7 @@ internal sealed partial class MainWindow : Window
                 best.Summary.FailurePercent.ToString("0.#", CultureInfo.CurrentCulture));
             probeResult.Foreground = best is null ? muted : theme.Accent;
         }, true)));
-        var list = MakeList(vm.Settings.Profiles, 225);
+        var list = MakeList(vm.WireGuardProfiles.ToArray(), 225);
         list.DisplayMemberPath = nameof(Profile.Name);
         list.SelectedItem = vm.Selected;
         list.SelectionChanged += async (_, _) =>
@@ -646,22 +635,11 @@ internal sealed partial class MainWindow : Window
         if (vm.Selected is not { } profile)
         {
             card.Children.Add(EmptyState("\uE968", "NoProfile", "GetStarted"));
-            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText),
-                VlessImportButton()));
-            if (!vm.XrayArchitectureSupported) Paragraph(card, L("UnsupportedXrayArchitecture"));
+            card.Children.Add(Row(MakeButton("ImportFile", ImportFile, true), MakeButton("ImportText", ImportText)));
             return;
         }
         Heading(card, "SelectedGameProfileRoutes");
-        Paragraph(card, L(profile.Engine == ProfileEngine.WireGuard ? "EngineWireGuard" : "EngineXray"));
-        if (profile.Engine == ProfileEngine.Xray)
-        {
-            if (!vm.XrayArchitectureSupported)
-            {
-                Paragraph(card, L("UnsupportedXrayArchitecture"));
-                return;
-            }
-            Paragraph(card, L(XrayNoteKey));
-        }
+        Paragraph(card, L("EngineWireGuard"));
         Heading(card, "RoutingMode");
         card.Children.Add(Choices([L("IncludeShort"), L("ExcludeShort")], (int)profile.Mode,
             pick => Act(() => vm.SetMode((SplitMode)pick))));
@@ -940,7 +918,7 @@ internal sealed partial class MainWindow : Window
 
         var network = Card();
         Heading(network, "TunnelOptions");
-        if (vm.Selected?.Engine != ProfileEngine.Xray || vm.Status.State == TunnelState.Connected)
+        if (!vm.XrayActive)
         {
             if (vm.SupportsNetworkLock)
                 Toggle(network, "KillSwitch", vm.Settings.KillSwitch, value => vm.Update(s => s.KillSwitch = value));
@@ -1017,7 +995,7 @@ internal sealed partial class MainWindow : Window
         tray.ContextMenuStrip?.Dispose();
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add(L("Open"), null, (_, _) => Reveal());
-        trayConnect = new Forms.ToolStripMenuItem(L("Connect"), null, async (_, _) => await ConnectWithConsent());
+        trayConnect = new Forms.ToolStripMenuItem(L("Connect"), null, async (_, _) => await Act(vm.Connect));
         trayDisconnect = new Forms.ToolStripMenuItem(L("Disconnect"), null, async (_, _) => await Act(vm.Disconnect));
         menu.Items.Add(trayConnect);
         menu.Items.Add(trayDisconnect);
@@ -1057,11 +1035,12 @@ internal sealed partial class MainWindow : Window
             external.Text = vm.Status.ExternalIp?.ToString() ?? L("UnknownMetric");
             external.ToolTip = vm.Status.ExternalIp?.ToString();
         }
-        bool canConnect = !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
+        bool canConnect = XrayPage ? XrayCanConnect
+            : !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes;
         bool canDisconnect = !vm.Busy && vm.CanControlTunnel && !vm.Status.Offline;
         if (connectionAction is not null)
         {
-            string action = PrimaryKey;
+            string action = XrayPage ? (vm.XrayActive && !vm.Status.Offline ? "Disconnect" : "Connect") : PrimaryKey;
             string label = L(action);
             if (!Equals(connectionAction.Content, label))
             {
@@ -1069,9 +1048,13 @@ internal sealed partial class MainWindow : Window
                 AutomationProperties.SetName(connectionAction, label);
             }
             connectionAction.Style = action == "Disconnect" && connected ? theme.Secondary : theme.Primary;
-            connectionAction.IsEnabled = canConnect || canDisconnect;
+            connectionAction.IsEnabled = XrayPage
+                ? canConnect || (vm.XrayActive && canDisconnect)
+                : canDisconnect || (!vm.Busy && vm.Status.Offline && (canConnect || action is "ChooseProfile" or "ChooseRoutes"));
         }
-        if (trayConnect is not null) trayConnect.Enabled = canConnect;
+        if (XrayPage) UpdateXrayDetails();
+        if (trayConnect is not null) trayConnect.Enabled = XrayPage
+            ? !vm.Busy && vm.SelectedEngineReady && vm.Status.Offline && vm.Selected is not null && !NeedsRoutes : canConnect;
         if (trayDisconnect is not null) trayDisconnect.Enabled = canDisconnect;
         if (trayRestore is not null) trayRestore.Enabled = vm.SupportsNetworkLockRestore;
         tray.Text = "RouteDesk · " + L(stateKey);
@@ -1207,28 +1190,6 @@ internal sealed partial class MainWindow : Window
         if (ConfirmDialog(dialog, fields)) await Act(() => vm.Import(name.Text, () => config.Text));
     }
 
-    private async Task ImportVless()
-    {
-        var dialog = Dialog("ImportVlessTitle", 630, 310, out var fields);
-        Paragraph(fields, L("XrayLinkPrivacy"));
-        Heading(fields, "VlessLink");
-        var link = Input("", 120);
-        link.MaxLength = 8192;
-        link.AcceptsReturn = true;
-        link.TextWrapping = TextWrapping.Wrap;
-        link.FlowDirection = FlowDirection.LeftToRight;
-        fields.Children.Add(link);
-        if (ConfirmDialog(dialog, fields)) await Act(() => vm.ImportVless(link.Text));
-    }
-
-    private Button VlessImportButton()
-    {
-        var button = MakeButton("ImportVless", ImportVless);
-        button.IsEnabled = vm.XrayArchitectureSupported;
-        if (!vm.XrayArchitectureSupported) button.ToolTip = L("UnsupportedXrayArchitecture");
-        return button;
-    }
-
     private async Task Rename()
     {
         if (vm.Selected is not { } profile) return;
@@ -1250,13 +1211,13 @@ internal sealed partial class MainWindow : Window
     private async Task PickApps()
     {
         var dialog = new OpenFileDialog { Filter = "Programs (*.exe)|*.exe", Multiselect = true };
-        if (dialog.ShowDialog(this) == true) await Act(() => vm.AddPaths(dialog.FileNames));
+        if (dialog.ShowDialog(this) == true) await Act(() => AddRoutes(dialog.FileNames));
     }
 
     private async Task PickFolder()
     {
         var dialog = new OpenFolderDialog { Multiselect = true };
-        if (dialog.ShowDialog(this) == true) await Act(() => vm.AddPaths(dialog.FolderNames));
+        if (dialog.ShowDialog(this) == true) await Act(() => AddRoutes(dialog.FolderNames));
     }
 
     private bool Confirm(string key) => MessageBox.Show(this, L(key), "RouteDesk", MessageBoxButton.YesNo,

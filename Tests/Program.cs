@@ -119,11 +119,127 @@ Check(tlsNode.Security == XraySecurity.Tls && tlsNode.Alpn?.SequenceEqual(["h2",
     "Parse supported VLESS TLS parameters");
 var ipv6Node = XrayLink.Parse($"vless://{Guid.NewGuid():D}@[2001:db8::8]:443?encryption=none&security=tls");
 Check(ipv6Node.Address == "2001:db8::8", "Normalize bracketed IPv6 VLESS server addresses");
-Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=tls&type=ws&path=%2Fgame"), "UnsupportedXrayTransport");
-Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=tls&packetEncoding=xudp"), "UnknownVlessParameter");
+var wsNode = XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=tls&type=ws&path=%2Fgame%3Fed%3D2048&host=cdn.example&packetEncoding=xudp#WS");
+Check(wsNode.Network == "ws" && wsNode.Path == "/game?ed=2048" && wsNode.Host == "cdn.example" && wsNode.Name == "WS",
+    "Parse VLESS WebSocket links and ignore unknown client hints");
+var headerNode = XrayLink.Parse($"vless://{transientId}@host.example:443?security=tls&type=tcp&headerType=http&host=front.example&path=%2Fgame");
+Check(headerNode.HttpHeader && headerNode.Path == "/game", "Accept TCP HTTP headers");
+Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?security=none&flow=xtls-rprx-vision"), "BadVlessFlow");
+var grpcNode = XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?security=reality&type=grpc&serviceName=svc&mode=multi&sni=front.example&pbk={transientPublicKey}");
+Check(grpcNode.Network == "grpc" && grpcNode.ServiceName == "svc" && grpcNode.Mode == "multi" && grpcNode.Security == XraySecurity.Reality,
+    "Parse VLESS gRPC REALITY links");
+
+string vmessId = Guid.NewGuid().ToString("D");
+string vmessJson = $$"""{"v":"2","ps":"VM 1","add":"vm.example","port":"8443","id":"{{vmessId}}","aid":"0","scy":"auto","net":"ws","type":"none","host":"cdn.example","path":"/ray","tls":"tls","sni":"vm.example"}""";
+var vmessNode = XrayLink.Parse("vmess://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(vmessJson)));
+Check(vmessNode.Protocol == XrayProtocol.Vmess && vmessNode.Port == 8443 && vmessNode.Id == vmessId &&
+    vmessNode.Network == "ws" && vmessNode.Path == "/ray" && vmessNode.Security == XraySecurity.Tls && vmessNode.Name == "VM 1",
+    "Parse base64 VMess JSON links");
+string vmessNumberPort = $$"""{"add":"1.2.3.4","port":443,"id":"{{vmessId}}","net":"grpc","path":"svc"}""";
+var vmessGrpc = XrayLink.Parse("vmess://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(vmessNumberPort)).TrimEnd('='));
+Check(vmessGrpc.Network == "grpc" && vmessGrpc.ServiceName == "svc" && vmessGrpc.Security == XraySecurity.None,
+    "Parse VMess links with numeric ports, gRPC and unpadded base64");
+
+var trojanNode = XrayLink.Parse("trojan://p%40ss@tr.example:443?sni=tr.example&type=tcp#Trojan");
+Check(trojanNode.Protocol == XrayProtocol.Trojan && trojanNode.Password == "p@ss" && trojanNode.Security == XraySecurity.Tls,
+    "Parse Trojan links and default them to TLS");
+
+string ssUser = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("chacha20-ietf-poly1305:secret")).TrimEnd('=');
+var ssNode = XrayLink.Parse($"ss://{ssUser}@ss.example:8388#SS%20One");
+Check(ssNode.Protocol == XrayProtocol.Shadowsocks && ssNode.Method == "chacha20-ietf-poly1305" &&
+    ssNode.Password == "secret" && ssNode.Port == 8388 && ssNode.Name == "SS One",
+    "Parse SIP002 Shadowsocks links");
+var ssLegacy = XrayLink.Parse("ss://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("aes-256-gcm:pw@1.2.3.4:443")));
+Check(ssLegacy.Method == "aes-256-gcm" && ssLegacy.Address == "1.2.3.4" && ssLegacy.Port == 443,
+    "Parse legacy base64 Shadowsocks links");
+var ss2022 = XrayLink.Parse("ss://2022-blake3-aes-128-gcm:a2V5@ss.example:443");
+Check(ss2022.Method == "2022-blake3-aes-128-gcm" && ss2022.Password == "a2V5", "Parse plain Shadowsocks 2022 userinfo");
+Reject(() => XrayLink.Parse($"ss://{ssUser}@ss.example:8388/?plugin=obfs-local"), "UnsupportedShadowsocksPlugin");
+Reject(() => XrayLink.Parse("ss://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("rc4-md5:pw")) + "@ss.example:8388"), "UnsupportedShadowsocksMethod");
+var hyNode = XrayLink.Parse("hysteria2://pw@h.example:443?obfs=salamander&obfs-password=test&sni=h.example#Test");
+var masqueNode = XrayLink.Parse("masque://user:pw@m.example:443");
+var httpNode = XrayLink.Parse("https://user:pass@http.example:8443");
+var socksNode = XrayLink.Parse("socks5://dXNlcjpwYXNz@socks.example:1080");
+var wgNode = XrayLink.Parse($"wireguard://{transientPublicKey}@wg.example:51820?publickey={transientPublicKey}&address=10.10.0.2%2F32&reserved=1,2,3");
+var vmUri = XrayLink.Parse($"vmess://auto:{transientId}@v.example:443?type=ws&security=tls&path=%2Ftest");
+var kcpNode = XrayLink.Parse($"vless://{transientId}@h.example:8080?type=kcp&security=none");
+Check(ProxyOf(hyNode).GetProperty("streamSettings").GetProperty("hysteriaSettings").GetProperty("auth").GetString() == "pw" &&
+    ProxyOf(socksNode).GetProperty("settings").GetProperty("user").GetString() == "user" &&
+    ProxyOf(httpNode).GetProperty("streamSettings").GetProperty("security").GetString() == "tls" &&
+    ProxyOf(wgNode).GetProperty("settings").GetProperty("peers")[0].GetProperty("endpoint").GetString() == "wg.example:51820" &&
+    vmUri.Protocol == XrayProtocol.Vmess && vmUri.Id == transientId, "Decode additional proxy link formats");
+Reject(() => XrayLink.Parse("unsupported://pw@h.example:443"), "UnsupportedXrayProtocol");
+
+const string nativeJson = """
+    { "remarks": "Native test", "inbounds": [{"protocol":"http","port":9999}], "log":{"access":"test.log"},
+      "outbounds":[{"protocol":"trojan","tag":"proxy","settings":{"address":"tr.example","port":443,"password":"pw"},
+      "streamSettings":{"network":"ws","wsSettings":{"path":"/news"},"security":"tls"},"mux":{"enabled":false}},
+      {"protocol":"direct"},{"protocol":"blackhole"}],"routing":{"rules":[]}}
+    """;
+var native = XraySubscriptionParser.ParseImport("// JSONC\n" + nativeJson).Servers.Single();
+var roundTrip = JsonSerializer.Deserialize<XrayLinkConfig>(JsonSerializer.Serialize(native))!;
+var nativeProxy = ProxyOf(roundTrip);
+Check(native.Name == "Native test" && nativeProxy.GetProperty("streamSettings").GetProperty("wsSettings").GetProperty("path").GetString() == "/news" &&
+    !nativeProxy.GetProperty("mux").GetProperty("enabled").GetBoolean(), "Preserve native Xray outbound settings through profile storage");
+var nativeConfig = XrayConfigBuilder.Build(native, SplitMode.Include, [@"C:\Games\game.exe"], Guid.NewGuid());
+Check(!nativeConfig.Contains("\"port\": 9999") && !nativeConfig.Contains("test.log") && nativeConfig.Contains("tun-in"),
+    "Keep local routing, logging and TUN ownership on native import");
+var grouped = XraySubscriptionParser.ParseImport("""
+    {"protocol":"socks","tag":"Group","settings":{"servers":[
+      {"address":"one.example","port":1080},{"address":"two.example","port":1080}]}}
+    """);
+Check(grouped.Servers.Count == 2 && grouped.Servers[1].Name == "Group (2)" &&
+    ProxyOf(grouped.Servers[1]).GetProperty("settings").GetProperty("servers")[0].GetProperty("address").GetString() == "two.example",
+    "Split grouped proxy endpoints into separately selectable profiles");
+var nativeFeed = "[" + nativeJson + "," + nativeProxy.GetRawText() + ",{}]";
+var nativeSubscription = XraySubscriptionParser.Parse(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(nativeFeed)));
+Check(nativeSubscription.Servers.Count == 2 && nativeSubscription.Skipped == 1, "Read base64 arrays of full profiles and individual outbounds");
+Reject(() => XraySubscriptionParser.Parse(nativeJson.Replace("wsSettings", "certificateFile")), "NoSupportedSubscriptionServers");
+Reject(() => XraySubscriptionParser.Parse(nativeJson.Replace("wsSettings", "dialerProxy")), "NoSupportedSubscriptionServers");
+
+string subscriptionBody = string.Join("\n",
+    $"vless://{Guid.NewGuid():D}@a.example:443?security=tls#A",
+    "trojan://pw@b.example:443#B",
+    "unknown://pw@c.example:443#C",
+    "not a link");
+var subscription = XraySubscriptionParser.Parse(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(subscriptionBody)));
+Check(subscription.Servers.Count == 2 && subscription.Skipped == 2 && subscription.Servers[1].Name == "B",
+    "Parse base64 subscriptions and skip unsupported entries");
+var plainSubscription = XraySubscriptionParser.Parse("\uFEFF" + subscriptionBody.Replace("\n", "\r\n"));
+using (var client = new HttpClient(new SubscriptionHandler(subscriptionBody, nativeFeed)))
+{
+    var downloaded = await XraySubscriptionParser.DownloadAsync(client, "https://sub.example/text?token=sample");
+    var refreshed = await XraySubscriptionParser.DownloadAsync(client, "https://sub.example/json");
+    Check(downloaded.Servers.Count == 2 && refreshed.Servers.Count == 2 && refreshed.Servers[0].Name == "Native test",
+        "Fetch text and JSON subscription bodies through the HTTP client");
+    foreach (string problem in new[] { "error", "oversize" })
+    {
+        try
+        {
+            await XraySubscriptionParser.DownloadAsync(client, "https://sub.example/" + problem);
+            throw new InvalidOperationException("Failed subscription must not replace profiles");
+        }
+        catch (ConfigException e)
+        {
+            Check(e.Message == (problem == "error" ? "SubscriptionFetchFailed" : "BadSubscription"),
+                "Reject subscription response " + problem);
+        }
+    }
+}
+Check(plainSubscription.Servers.Count == 2, "Parse plain-text subscriptions with CRLF line endings");
+var pasted = XraySubscriptionParser.ParseImport(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("\uFEFF" + subscriptionBody)));
+Check(pasted.Servers.Count == 2 && pasted.Skipped == 2, "Paste a single-line base64 subscription with an encoded BOM");
+Reject(() => XraySubscriptionParser.ParseImport("vless://bad@host.example:443"), "BadVlessId");
+Reject(() => XraySubscriptionParser.Parse(new string('x', XraySubscriptionParser.MaxBytes + 1)), "BadSubscription");
+var capped = XraySubscriptionParser.Parse(string.Join("\n", Enumerable.Repeat("trojan://pw@b.example:443", XraySubscriptionParser.MaxServers + 1)));
+Check(capped.Servers.Count == XraySubscriptionParser.MaxServers && capped.Skipped == 1, "Limit subscription size and report skipped servers");
+Reject(() => XraySubscriptionParser.Parse("<html>login</html>"), "BadSubscription");
+Reject(() => XraySubscriptionParser.Parse("unknown://pw@c.example:443"), "NoSupportedSubscriptionServers");
+Reject(() => XraySubscriptionParser.ValidateUrl("ftp://sub.example/list"), "BadSubscriptionUrl");
+Check(XraySubscriptionParser.ValidateUrl("https://sub.example/s/abc?token=1").Host == "sub.example", "Accept https subscription links");
 Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=reality&sni=front.example&pbk=bad"), "BadRealityParameters");
 Reject(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:443?encryption=none&security=reality&sni=front.example&pbk={transientPublicKey}=="), "BadRealityParameters");
-RejectAny(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:70000?encryption=none&security=tls"), "BadVlessAddress", "BadVlessLink");
+RejectAny(() => XrayLink.Parse($"vless://{Guid.NewGuid():D}@host.example:70000?encryption=none&security=tls"), "BadVlessAddress", "BadXrayLink");
 Reject(() => XrayLink.Parse($"vless://not-a-uuid@host.example:443?encryption=none&security=tls"), "BadVlessId");
 
 string gameFile = XrayProcessPath.Normalize(@"c:\Games\آزمایش\client.exe", directory: false);
@@ -216,9 +332,94 @@ using (var document = JsonDocument.Parse(excludePathsJson))
         "Generate Exclude process priority before proxy fallback");
 }
 Reject(() => XrayConfigBuilder.Build(realityNode, SplitMode.Include, [], Guid.NewGuid()), "NoPaths");
+JsonElement ProxyOf(XrayLinkConfig node)
+{
+    using var document = JsonDocument.Parse(XrayConfigBuilder.Build(node, SplitMode.Exclude, [], Guid.NewGuid()));
+    return document.RootElement.GetProperty("outbounds")[0].Clone();
+}
+var upgradeNode = XrayLink.Parse($"vless://{transientId}@host.example:443?security=tls&type=httpupgrade&path=%2Fupgrade");
+var xhttpNode = XrayLink.Parse($"vless://{transientId}@host.example:443?security=tls&type=xhttp&path=%2Ftest&mode=packet-up");
+Check(ProxyOf(upgradeNode).GetProperty("streamSettings").GetProperty("httpupgradeSettings").GetProperty("path").GetString() == "/upgrade" &&
+    ProxyOf(xhttpNode).GetProperty("streamSettings").GetProperty("xhttpSettings").GetProperty("mode").GetString() == "packet-up",
+    "Preserve HTTPUpgrade paths and XHTTP modes");
+
+var validatedSs2022 = XrayLink.Parse("ss://2022-blake3-aes-128-gcm:" +
+    Uri.EscapeDataString(Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))) + "@ss.example:443");
+var extraNode = XrayLink.Parse($"vless://{transientId}@host.example:443?security=tls&type=xhttp&extra=" +
+    Uri.EscapeDataString("""{"xPaddingBytes":"100-200"}"""));
+Check(ProxyOf(extraNode).GetProperty("streamSettings").GetProperty("xhttpSettings").GetProperty("extra")
+    .GetProperty("xPaddingBytes").GetString() == "100-200", "Preserve XHTTP extra settings");
+
+using (var probeConfig = JsonDocument.Parse(XrayConfigBuilder.BuildHandshake(roundTrip, 23456, XrayHandshake.Destination)))
+{
+    var inbound = probeConfig.RootElement.GetProperty("inbounds").EnumerateArray().Single();
+    var outbound = probeConfig.RootElement.GetProperty("outbounds").EnumerateArray().Single();
+    Check(inbound.GetProperty("listen").GetString() == "127.0.0.1" &&
+        inbound.GetProperty("settings").GetProperty("address").GetString() == XrayHandshake.Destination &&
+        inbound.GetProperty("settings").GetProperty("port").GetInt32() == 443 &&
+        JsonElement.DeepEquals(outbound, ProxyOf(roundTrip)) && !probeConfig.RootElement.TryGetProperty("routing", out _),
+        "Use the actual outbound with a fixed local handshake relay and no direct fallback");
+}
+
+// Optional integration test with the release binary. Only synthetic credentials are used.
+if (args is ["--xray", var executable])
+{
+    await XrayHandshakeTests.Run(executable, Check);
+    foreach (var node in new[] { realityNode, tlsNode, grpcNode, wsNode, vmessNode, trojanNode, ssNode, upgradeNode, xhttpNode,
+        headerNode, hyNode, masqueNode, httpNode, socksNode, wgNode, vmUri, kcpNode, roundTrip, grouped.Servers[1], validatedSs2022, extraNode })
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, RedirectStandardInput = true,
+            ArgumentList = { "run", "-test", "-format", "json", "-c", "stdin:" }
+        };
+        using var process = System.Diagnostics.Process.Start(start)!;
+        process.StandardInput.Write(XrayConfigBuilder.Build(node, SplitMode.Include, [gameFolder], Guid.NewGuid()));
+        process.StandardInput.Close();
+        if (!process.WaitForExit(20000)) process.Kill(entireProcessTree: true);
+        Check(process.HasExited && process.ExitCode == 0, $"Xray accepts {node.Protocol} {node.Network} {node.Security}");
+    }
+}
+
+var vmessProxy = ProxyOf(vmessNode);
+Check(vmessProxy.GetProperty("protocol").GetString() == "vmess" &&
+    vmessProxy.GetProperty("settings").GetProperty("vnext")[0].GetProperty("users")[0].GetProperty("security").GetString() == "auto" &&
+    vmessProxy.GetProperty("streamSettings").GetProperty("network").GetString() == "ws" &&
+    vmessProxy.GetProperty("streamSettings").GetProperty("wsSettings").GetProperty("host").GetString() == "cdn.example" &&
+    vmessProxy.GetProperty("streamSettings").GetProperty("tlsSettings").GetProperty("serverName").GetString() == "vm.example",
+    "Build VMess WebSocket TLS outbounds");
+var trojanProxy = ProxyOf(trojanNode);
+Check(trojanProxy.GetProperty("protocol").GetString() == "trojan" &&
+    trojanProxy.GetProperty("settings").GetProperty("servers")[0].GetProperty("password").GetString() == "p@ss" &&
+    trojanProxy.GetProperty("streamSettings").GetProperty("security").GetString() == "tls",
+    "Build Trojan outbounds");
+var ssProxy = ProxyOf(ssNode);
+Check(ssProxy.GetProperty("protocol").GetString() == "shadowsocks" &&
+    ssProxy.GetProperty("settings").GetProperty("servers")[0].GetProperty("method").GetString() == "chacha20-ietf-poly1305" &&
+    ssProxy.GetProperty("streamSettings").GetProperty("security").GetString() == "none",
+    "Build Shadowsocks outbounds");
+var grpcProxy = ProxyOf(grpcNode).GetProperty("streamSettings");
+Check(grpcProxy.GetProperty("grpcSettings").GetProperty("serviceName").GetString() == "svc" &&
+    grpcProxy.GetProperty("grpcSettings").GetProperty("multiMode").GetBoolean() &&
+    grpcProxy.GetProperty("realitySettings").GetProperty("publicKey").GetString() == transientPublicKey,
+    "Build VLESS gRPC REALITY stream settings");
+var legacyXray = JsonSerializer.Deserialize<XrayLinkConfig>("""{"Address":"old.example","Port":443,"Id":"00000000-0000-0000-0000-000000000001","Security":1}""")!;
+Check(legacyXray.Protocol == XrayProtocol.Vless && legacyXray.Network == "raw" && legacyXray.Security == XraySecurity.Reality,
+    "Read Xray profiles saved before multi-protocol support as VLESS TCP");
 var legacySettings = JsonSerializer.Deserialize<Settings>("""{"Profiles":[{"Name":"legacy","ProtectedConfig":"ciphertext"}]}""")!;
 Check(legacySettings.Profiles.Single().Engine == ProfileEngine.WireGuard,
     "Treat profiles serialized before engine selection as WireGuard");
+
+var oldServer = new Profile { Engine = ProfileEngine.Xray, Mode = SplitMode.Exclude };
+var oldSettings = new Settings { Profiles = [new Profile(), oldServer], SelectedId = oldServer.Id, AutoConnect = true };
+oldSettings.MigrateXraySettings();
+Check(oldSettings.SelectedXrayId == oldServer.Id && oldSettings.SelectedId is null && !oldSettings.AutoConnect &&
+    oldSettings.XrayRouting is { Mode: SplitMode.Exclude, Paths.Count: 0 },
+    "Migrate empty Exclude routing without auto-connecting another engine");
+oldSettings.XrayRouting!.Paths.Add(gameFolder);
+oldSettings.MigrateXraySettings();
+Check(oldSettings.XrayRouting.Paths.Single() == gameFolder && oldServer.Paths.Count == 0,
+    "Preserve shared routing independently of legacy server lists");
 
 var settingsPath = Path.Combine(Path.GetTempPath(), $"RouteDesk-test-{Guid.NewGuid():N}", "settings.json");
 try
@@ -229,7 +430,11 @@ try
     var fallbackProfile = new Profile { Name = "Backup profile", ProtectedConfig = "fallback-ciphertext-fixture" };
     profile.FallbackProfileId = fallbackProfile.Id;
     var xrayProfile = new Profile { Name = "VLESS fixture", Engine = ProfileEngine.Xray, ProtectedConfig = "dpapi-ciphertext-fixture" };
-    var settings = new Settings { SelectedId = profile.Id, Profiles = [profile, fallbackProfile, xrayProfile], KillSwitch = true,
+    var group = new XraySubscription { Name = "Group", ProtectedUrl = "encrypted-url", ServerCount = 1 };
+    xrayProfile.SubscriptionId = group.Id;
+    var settings = new Settings { SelectedXrayId = xrayProfile.Id, Subscriptions = [group],
+        XrayRouting = new XrayRouting { Mode = SplitMode.Exclude, Paths = [gameFolder] },
+        SelectedId = profile.Id, Profiles = [profile, fallbackProfile, xrayProfile], KillSwitch = true,
         AutoConnect = true, AutoReconnect = true,
         GamePreferences = [new GamePreference { Key = "Steam:C:\\Games\\Sample", Name = "Sample", Favorite = true,
             ProfileId = profile.Id, AutoConnect = true, InstallDirectory = @"C:\Games\Sample", Executables = [@"C:\Games\Sample\game.exe"] }],
@@ -240,6 +445,10 @@ try
     settings.ManagedProfiles.Add(profile.Id);
     store.Save(settings);
     var reloaded = store.Load();
+    Check(reloaded.SelectedXrayId == xrayProfile.Id && reloaded.Profiles[2].SubscriptionId == reloaded.Subscriptions.Single().Id &&
+        reloaded.Subscriptions.Single().ProtectedUrl == group.ProtectedUrl &&
+        reloaded.XrayRouting is { Mode: SplitMode.Exclude } routes && routes.Paths.Single() == gameFolder,
+        "Persist independent Xray selection, protected subscription and shared routing");
     Check(reloaded.SelectedId == profile.Id && reloaded.Profiles[0].Name == profile.Name &&
         reloaded.Profiles[0].Paths.SequenceEqual(paths) && reloaded.Profiles[0].Mode == SplitMode.Exclude &&
         reloaded.KillSwitch && reloaded.AutoConnect && reloaded.AutoReconnect && reloaded.ManagedProfiles.Contains(profile.Id) &&
@@ -550,5 +759,19 @@ sealed class FakeTunnelAdapter(TunnelState connectResult = TunnelState.Connected
     {
         status = new(TunnelState.Disconnected);
         return Task.CompletedTask;
+    }
+}
+
+sealed class SubscriptionHandler(string text, string json) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        var response = new HttpResponseMessage(path == "/error" ? HttpStatusCode.Forbidden : HttpStatusCode.OK)
+        {
+            Content = new StringContent(path == "/json" ? json : text)
+        };
+        if (path == "/oversize") response.Content.Headers.ContentLength = XraySubscriptionParser.MaxBytes + 1;
+        return Task.FromResult(response);
     }
 }

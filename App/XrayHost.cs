@@ -83,7 +83,7 @@ internal static class XrayHost
         }
     }
 
-    private sealed class KillOnCloseJob : IDisposable
+    internal sealed class KillOnCloseJob : IDisposable
     {
         private const int ExtendedLimitInformation = 9;
         private const uint KillOnJobClose = 0x2000;

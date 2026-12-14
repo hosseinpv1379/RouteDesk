@@ -7,7 +7,8 @@ public static class SafeActivityLog
         "AddPaths", "AppUpdate", "AutoReconnect", "CheckEngine", "Connect", "CreateGameProfile",
         "DeleteProfile", "Disconnect", "EngineInstall", "ExportLogs", "ExportProfile", "GameAutoConnect",
         "GameAutoDisconnect", "GameAutoLifecycle", "GameFavorite", "ImportProfile", "RemovePath",
-        "RenameProfile", "RestoreInternet", "SelectProfile", "SplitMode", "UpdateSettings"
+        "RenameProfile", "RestoreInternet", "SelectProfile", "SplitMode", "UpdateSettings",
+        "XrayHandshake", "AddSubscription", "RefreshSubscription", "DeleteSubscription"
     };
 
     public static string Format(string operation, bool succeeded)

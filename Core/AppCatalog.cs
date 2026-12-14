@@ -145,8 +145,8 @@ public static class AppCatalog
         foreach (var candidate in new[] { FileFromCommand(displayIcon), FileFromCommand(uninstallString) })
         {
             if (candidate is null || !IsAbsolute(candidate)) continue;
-            if (Path.GetFileName(candidate).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
-            string? folder = Path.GetDirectoryName(candidate);
+            if (WindowsFileName(candidate).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
+            string? folder = WindowsParent(candidate);
             if (!string.IsNullOrEmpty(folder)) return Squirrel(TrimFolder(folder));
         }
         return null;
@@ -156,12 +156,21 @@ public static class AppCatalog
     public static string? IconFile(string? displayIcon) =>
         FileFromCommand(displayIcon) is { } file && IsAbsolute(file) ? file : null;
 
+    // Registry entries always contain Windows paths, even when parsed on another OS.
+    private static string WindowsFileName(string path) => path[(path.LastIndexOfAny(['\\', '/']) + 1)..];
+
+    private static string? WindowsParent(string path)
+    {
+        int slash = path.LastIndexOfAny(['\\', '/']);
+        return slash < 2 ? null : slash == 2 ? path[..3] : path[..slash];
+    }
+
     // Squirrel installers (Discord, Slack, Claude…) keep each version in app-x.y.z beside Update.exe; route the parent.
     private static string Squirrel(string folder)
     {
-        string name = Path.GetFileName(folder);
+        string name = WindowsFileName(folder);
         return name.StartsWith("app-", StringComparison.OrdinalIgnoreCase) && name.Length > 4 && char.IsAsciiDigit(name[4]) &&
-            Path.GetDirectoryName(folder) is { Length: > 0 } parent ? parent : folder;
+            WindowsParent(folder) is { Length: > 0 } parent ? parent : folder;
     }
 
     private static string? FileFromCommand(string? command)
