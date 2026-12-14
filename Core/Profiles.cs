@@ -30,6 +30,7 @@ public sealed class XraySubscription
     public string ProtectedUrl { get; set; } = "";
     public DateTimeOffset? UpdatedUtc { get; set; }
     public int ServerCount { get; set; }
+    public SubscriptionUsage? Usage { get; set; }
 }
 
 /// <summary>Apps routed through Xray. Shared by every Xray server so switching or refreshing servers keeps the list.</summary>

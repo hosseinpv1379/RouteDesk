@@ -79,6 +79,7 @@ internal sealed partial class MainViewModel
         }
         Settings.Profiles.RemoveAll(profile => profile.SubscriptionId == subscription.Id);
         Settings.Profiles.AddRange(replacements);
+        subscription.Usage = content.Usage;
         subscription.UpdatedUtc = DateTimeOffset.UtcNow;
         subscription.ServerCount = replacements.Length;
         return content.Skipped;

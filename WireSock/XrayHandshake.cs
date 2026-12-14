@@ -10,7 +10,7 @@ namespace RouteDesk.WireSock;
 
 public enum HandshakeState { Success, Timeout, InvalidConfig, Failed, StartFailed }
 
-public sealed record XrayHandshakeResult(HandshakeState State, long? Milliseconds = null, double? DownloadBits = null);
+public sealed record XrayHandshakeResult(HandshakeState State, long? Milliseconds = null, double? DownloadBits = null, long? InitialTlsMilliseconds = null);
 
 /// <summary>Verify a TLS handshake through the actual outbound, without switching the system tunnel.</summary>
 public static class XrayHandshake
@@ -31,11 +31,10 @@ public static class XrayHandshake
             TimeSpan.FromSeconds(30), token, download: true);
 
     // Reuse only the connected loopback socket. Never retry through the OS proxy or a direct connection.
-    private static async Task<XrayHandshakeResult> Download(TcpClient client, SslClientAuthenticationOptions tls, CancellationToken ct)
+    private static HttpClient RelayClient(TcpClient client, SslClientAuthenticationOptions tls, Action connected)
     {
         Stream? relay = client.GetStream();
-        var timer = new Stopwatch();
-        using var handler = new SocketsHttpHandler
+        var handler = new SocketsHttpHandler
         {
             UseCookies = false, UseProxy = false, AllowAutoRedirect = false,
             SslOptions = tls, MaxResponseDrainSize = 0,
@@ -43,11 +42,49 @@ public static class XrayHandshake
                 ?? throw new IOException("Relay already used")),
             PlaintextStreamFilter = (context, _) =>
             {
-                timer.Restart();
+                connected();
                 return ValueTask.FromResult(context.PlaintextStream);
             }
         };
-        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    private static async Task<XrayHandshakeResult> Delay(TcpClient client, SslClientAuthenticationOptions tls,
+        CancellationToken ct, CancellationToken caller)
+    {
+        var clock = new Stopwatch();
+        long? initial = null, best = null;
+        using var http = RelayClient(client, tls, () => initial = Math.Max(1, clock.ElapsedMilliseconds));
+        var target = new Uri($"https://{Destination}/generate_204");
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                clock.Restart();
+                using var response = await http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (response.StatusCode is not (HttpStatusCode.NoContent or HttpStatusCode.OK)) break;
+                // Reject pages returned by a block screen or captive portal.
+                await using var body = await response.Content.ReadAsStreamAsync(ct);
+                if (await body.ReadAsync(new byte[1], ct) != 0) break;
+                long elapsed = Math.Max(1, clock.ElapsedMilliseconds);
+                best = Math.Min(best ?? long.MaxValue, elapsed);
+                if (response.Headers.ConnectionClose == true) break;
+            }
+            catch (Exception e) when (best.HasValue && !caller.IsCancellationRequested &&
+                e is HttpRequestException or IOException or OperationCanceledException)
+            {
+                // A failed keep-alive request does not invalidate a completed first sample.
+                break;
+            }
+        }
+        caller.ThrowIfCancellationRequested();
+        return new(best.HasValue ? HandshakeState.Success : HandshakeState.Failed, best, InitialTlsMilliseconds: initial);
+    }
+
+    private static async Task<XrayHandshakeResult> Download(TcpClient client, SslClientAuthenticationOptions tls, CancellationToken ct)
+    {
+        var timer = new Stopwatch();
+        using var http = RelayClient(client, tls, timer.Restart);
         using var response = await http.GetAsync($"https://{DownloadHost}/__down?bytes={DownloadBytes}",
             HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode != HttpStatusCode.OK ||
@@ -113,13 +150,10 @@ public static class XrayHandshake
                 using var client = new TcpClient(AddressFamily.InterNetwork);
                 try { await client.ConnectAsync(IPAddress.Loopback, port, ct); }
                 catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused) { continue; }
+                client.NoDelay = true;
                 if (download) return await Download(client, tls, ct);
-                using var stream = new SslStream(client.GetStream());
-                var timer = Stopwatch.StartNew();
-                await stream.AuthenticateAsClientAsync(tls, ct);
-                timer.Stop();
-                if (process.HasExited) return new(HandshakeState.Failed);
-                return new(HandshakeState.Success, Math.Max(1, timer.ElapsedMilliseconds));
+                var result = await Delay(client, tls, ct, token);
+                return process.HasExited ? new(HandshakeState.Failed) : result;
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new(HandshakeState.Timeout); }

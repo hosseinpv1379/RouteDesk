@@ -184,6 +184,8 @@ internal sealed partial class MainWindow
                     message.Text = ProgressText();
                     latest.Text = profile.Name + "  ·  " + (result.DownloadBits is double bits ? Speed(bits) :
                         download && result.State == HandshakeState.Failed ? L("DownloadFailed") : HandshakeText(result));
+                    if (result.InitialTlsMilliseconds is long tls)
+                        latest.Text += "  ·  " + string.Format(CultureInfo.CurrentCulture, L("InitialTls"), tls);
                 }, cancellation.Token, download);
                 summary.Text = vm.IsError ? "" : cancellation.IsCancellationRequested ? L("HandshakeCancelled") : profiles.Length == 1 && completed == 1 ? latest.Text : ProgressText();
             }
@@ -200,6 +202,8 @@ internal sealed partial class MainWindow
     private void SetHandshakeRow(TextBlock row, XrayHandshakeResult result)
     {
         row.Text = HandshakeText(result);
+        if (result.InitialTlsMilliseconds is long tls)
+            row.ToolTip = string.Format(CultureInfo.CurrentCulture, L("InitialTls"), tls);
         AutomationProperties.SetLiveSetting(row, AutomationLiveSetting.Polite);
         row.Foreground = result.State == HandshakeState.Success ? theme.Accent : theme.Alert;
     }
@@ -297,6 +301,15 @@ internal sealed partial class MainWindow
         AutomationProperties.SetName(sorting, L("OrderServers"));
         var filters = Row(groups, sorting);
         card.Children.Add(filters);
+        var groupUsage = new StackPanel();
+        card.Children.Add(groupUsage);
+        void RefreshGroupUsage()
+        {
+            groupUsage.Children.Clear();
+            if (vm.Settings.Subscriptions.FirstOrDefault(item => item.Id == serverGroup) is { } subscription)
+                ShowUsage(groupUsage, subscription.Usage);
+        }
+        RefreshGroupUsage();
         var header = ServerLine();
         header.Margin = new Thickness(20, 9, 20, 5);
         ServerCell(header, 0, "#", true);
@@ -327,8 +340,9 @@ internal sealed partial class MainWindow
         };
         VirtualizingPanel.SetIsVirtualizing(list, true);
         VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
-        void SizeList() => list.Height = Math.Clamp(ActualHeight - 515, 155, 700);
+        void SizeList() => list.Height = Math.Clamp(ActualHeight - 515 - groupUsage.ActualHeight, 155, 700);
         void Resize(object? sender, SizeChangedEventArgs args) => SizeList();
+        groupUsage.SizeChanged += Resize;
         list.Loaded += (_, _) => { SizeList(); SizeChanged += Resize; };
         list.Unloaded += (_, _) => SizeChanged -= Resize;
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
@@ -408,6 +422,7 @@ internal sealed partial class MainWindow
         groups.SelectionChanged += (_, _) =>
         {
             serverGroup = (Guid?)(groups.SelectedItem as ComboBoxItem)?.Tag;
+            RefreshGroupUsage();
             Filter();
         };
         sorting.SelectionChanged += (_, _) => { serverOrder = sorting.SelectedIndex; Filter(); };
@@ -473,7 +488,40 @@ internal sealed partial class MainWindow
             info.Children.Add(Text(string.Format(CultureInfo.CurrentCulture, L("SubscriptionInfo"), subscription.ServerCount, updated), 12, muted));
             line.Children.Add(info);
             card.Children.Add(line);
+            ShowUsage(card, subscription.Usage);
         }
+    }
+
+    private void ShowUsage(StackPanel panel, SubscriptionUsage? usage)
+    {
+        if (usage is null)
+        {
+            Paragraph(panel, L("QuotaMissing"));
+            return;
+        }
+        string Amount(long? value) => value is long bytes ? "\u2066" + Bytes(bytes) + "\u2069" : "—";
+        var expired = usage.ExpiresUtc <= DateTimeOffset.UtcNow;
+        bool exhausted = usage.Remaining == 0;
+        var color = expired || exhausted ? theme.Alert : theme.Accent;
+        string label = string.Format(CultureInfo.CurrentCulture, L("QuotaUsed"), Amount(usage.Used),
+            usage.Total == 0 ? L("QuotaOpen") : Amount(usage.Total), Amount(usage.Remaining));
+        if (exhausted) label += " · " + L("QuotaExhausted");
+        panel.Children.Add(Text(label, 14, color, FontWeights.SemiBold));
+        if (usage.Total is > 0 && usage.Used is long used)
+        {
+            var progress = new ProgressBar
+            {
+                Height = 7, Maximum = 100, Value = Math.Min(100, 100d * used / usage.Total.Value),
+                Foreground = color, Background = theme.Inset, Margin = new Thickness(0, 7, 0, 6)
+            };
+            AutomationProperties.SetName(progress, label);
+            panel.Children.Add(progress);
+        }
+        string details = string.Format(CultureInfo.CurrentCulture, L("QuotaDetails"), Amount(usage.Download), Amount(usage.Upload));
+        if (usage.ExpiresUtc is { } expiry)
+            details += " · " + string.Format(CultureInfo.CurrentCulture, L(expired ? "QuotaExpired" : "QuotaExpires"),
+                expiry.ToLocalTime().ToString("g", CultureInfo.CurrentCulture));
+        Paragraph(panel, details);
     }
 
     private void XrayRoutesCard()

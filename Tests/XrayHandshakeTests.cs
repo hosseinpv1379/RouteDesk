@@ -19,7 +19,7 @@ internal static class XrayHandshakeTests
         names.AddDnsName(XrayHandshake.DownloadHost);
         request.CertificateExtensions.Add(names.Build());
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        foreach (string scenario in new[] { "success", "wrong certificate", "timeout", "cancel", "download", "redirect", "short" })
+        foreach (string scenario in new[] { "success", "blocked", "closed", "wrong certificate", "timeout", "cancel", "download", "redirect", "short" })
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var cancel = new CancellationTokenSource();
@@ -30,7 +30,7 @@ internal static class XrayHandshakeTests
             bool download = scenario is "download" or "redirect" or "short";
             var host = download ? XrayHandshake.DownloadHost : XrayHandshake.Destination;
             var options = new SslClientAuthenticationOptions { TargetHost = host };
-            if (scenario == "success" || download)
+            if (scenario is "success" or "blocked" or "closed" || download)
                 options.RemoteCertificateValidationCallback = (_, peer, _, _) => certificate.Equals(peer);
             int pid = 0;
             var probe = XrayHandshake.RunAsync(executable, profile, process => pid = process.Id, options,
@@ -45,8 +45,9 @@ internal static class XrayHandshakeTests
                     throw new InvalidOperationException("Probe did not use the configured proxy");
                 while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
                 if (scenario == "cancel") cancel.Cancel();
-                if (download || scenario is "success" or "wrong certificate")
+                if (download || scenario is "success" or "wrong certificate" or "blocked" or "closed")
                 {
+                    if (scenario == "success") await Task.Delay(350, timeout.Token);
                     await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), timeout.Token);
                     using var tls = new SslStream(stream, leaveInnerStreamOpen: true);
                     try
@@ -54,6 +55,23 @@ internal static class XrayHandshakeTests
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, timeout.Token);
                     }
                     catch (Exception e) when (scenario == "wrong certificate" && e is IOException or AuthenticationException) { }
+                    if (scenario is "success" or "blocked" or "closed")
+                    {
+                        using var requests = new StreamReader(tls, leaveOpen: true);
+                        for (int i = 0; i < (scenario == "success" ? 2 : 1); i++)
+                        {
+                            if (await requests.ReadLineAsync(timeout.Token) != "GET /generate_204 HTTP/1.1")
+                                throw new InvalidOperationException("Bad delay test request");
+                            while (await requests.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
+                            string response = scenario switch
+                            {
+                                "blocked" => "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndeny",
+                                "closed" => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                                _ => "HTTP/1.1 204 No Content\r\n\r\n"
+                            };
+                            await tls.WriteAsync(System.Text.Encoding.ASCII.GetBytes(response), timeout.Token);
+                        }
+                    }
                     if (download)
                     {
                         using var http = new StreamReader(tls, leaveOpen: true);
@@ -75,7 +93,10 @@ internal static class XrayHandshakeTests
                 {
                     "download" => result is { State: HandshakeState.Success, DownloadBits: > 0, Milliseconds: null },
                     "redirect" or "short" => result is { State: HandshakeState.Failed, DownloadBits: null },
-                    "success" => result is { State: HandshakeState.Success, Milliseconds: > 0 },
+                    "success" => result is { State: HandshakeState.Success, Milliseconds: > 0, InitialTlsMilliseconds: >= 300 }
+                        && result.Milliseconds < result.InitialTlsMilliseconds,
+                    "closed" => result is { State: HandshakeState.Success, Milliseconds: > 0 },
+                    "blocked" => result is { State: HandshakeState.Failed, Milliseconds: null, InitialTlsMilliseconds: > 0 },
                     "wrong certificate" => result is { State: HandshakeState.Failed, Milliseconds: null },
                     "timeout" => result.State == HandshakeState.Timeout,
                     _ => false

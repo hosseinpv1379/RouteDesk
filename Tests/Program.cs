@@ -222,11 +222,23 @@ string subscriptionBody = string.Join("\n",
 var subscription = XraySubscriptionParser.Parse(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(subscriptionBody)));
 Check(subscription.Servers.Count == 2 && subscription.Skipped == 2 && subscription.Servers[1].Name == "B",
     "Parse base64 subscriptions and skip unsupported entries");
+Check(SubscriptionUsage.Parse(["upload=0; download=11", "total=10, expire=0"]) is
+    { Used: 11, Remaining: 0, ExpiresUtc: null }, "Clamp exhausted subscriptions and handle split headers");
+Check(SubscriptionUsage.Parse(["upload=0; download=0; total=0"]) is { Used: 0, Remaining: null },
+    "No finite remaining value for an unbounded quota");
+Check(SubscriptionUsage.Parse(["upload=9223372036854775807;download=1; total=22"]) is { Used: null, Remaining: null },
+    "Ignore counter sums that overflow");
+Check(SubscriptionUsage.Parse(["upload=-10;download=oops;expire=9223372036854775807;token=abc"]) is null &&
+    SubscriptionUsage.Parse(["total=9000;upload=3"]) is { Total: 9000, Used: null, Remaining: null },
+    "Malformed or incomplete counters do not fabricate usage");
 var plainSubscription = XraySubscriptionParser.Parse("\uFEFF" + subscriptionBody.Replace("\n", "\r\n"));
 using (var client = new HttpClient(new SubscriptionHandler(subscriptionBody, nativeFeed)))
 {
     var downloaded = await XraySubscriptionParser.DownloadAsync(client, "https://sub.example/text?token=sample");
     var refreshed = await XraySubscriptionParser.DownloadAsync(client, "https://sub.example/json");
+    Check(downloaded.Usage is { Upload: 100, Download: 400, Total: 800, Used: 500, Remaining: 300 } &&
+        downloaded.Usage.ExpiresUtc?.ToUnixTimeSeconds() == 1900000000 && refreshed.Usage is null,
+        "Read mixed-case subscription headers and keep absent usage unknown");
     Check(downloaded.Servers.Count == 2 && refreshed.Servers.Count == 2 && refreshed.Servers[0].Name == "Native test",
         "Fetch text and JSON subscription bodies through the HTTP client");
     foreach (string problem in new[] { "error", "oversize" })
@@ -502,6 +514,7 @@ try
     profile.FallbackProfileId = fallbackProfile.Id;
     var xrayProfile = new Profile { Name = "VLESS fixture", Engine = ProfileEngine.Xray, ProtectedConfig = "dpapi-ciphertext-fixture" };
     var group = new XraySubscription { Name = "Group", ProtectedUrl = "encrypted-url", ServerCount = 1 };
+    group.Usage = SubscriptionUsage.Parse(["upload=2; download=3; total=42; expire=1900000000"]);
     xrayProfile.SubscriptionId = group.Id;
     var settings = new Settings { SelectedXrayId = xrayProfile.Id, Subscriptions = [group],
         XrayRouting = new XrayRouting { Mode = SplitMode.Exclude, Paths = [gameFolder] },
@@ -516,6 +529,8 @@ try
     settings.ManagedProfiles.Add(profile.Id);
     store.Save(settings);
     var reloaded = store.Load();
+    Check(reloaded.Subscriptions.Single().Usage == group.Usage && group.Usage?.Remaining == 37,
+        "Persist provider quota and expiration separately from local counters");
     Check(reloaded.SelectedXrayId == xrayProfile.Id && reloaded.Profiles[2].SubscriptionId == reloaded.Subscriptions.Single().Id &&
         reloaded.Subscriptions.Single().ProtectedUrl == group.ProtectedUrl &&
         reloaded.XrayRouting is { Mode: SplitMode.Exclude } routes && routes.Paths.Single() == gameFolder,
@@ -850,6 +865,9 @@ sealed class SubscriptionHandler(string text, string json) : HttpMessageHandler
         {
             Content = new StringContent(path == "/json" ? json : text)
         };
+        if (path == "/text")
+            response.Headers.TryAddWithoutValidation("sUbScRiPtIoN-uSeRiNfO",
+                "Download = 400; upload=100; total=800; expire=1900000000; extra=ignored");
         if (path == "/oversize") response.Content.Headers.ContentLength = XraySubscriptionParser.MaxBytes + 1;
         return Task.FromResult(response);
     }

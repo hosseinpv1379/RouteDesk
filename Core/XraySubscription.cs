@@ -1,6 +1,6 @@
 namespace RouteDesk.Core;
 
-public sealed record SubscriptionContent(IReadOnlyList<XrayLinkConfig> Servers, int Skipped);
+public sealed record SubscriptionContent(IReadOnlyList<XrayLinkConfig> Servers, int Skipped, SubscriptionUsage? Usage = null);
 
 /// <summary>Reads a v2ray-style subscription: share links one per line, usually wrapped in base64.</summary>
 public static class XraySubscriptionParser
@@ -91,7 +91,9 @@ public static class XraySubscriptionParser
                 if (limited.Length + read > MaxBytes) throw new ConfigException("BadSubscription");
                 limited.Write(buffer, 0, read);
             }
-            return Parse(System.Text.Encoding.UTF8.GetString(limited.GetBuffer(), 0, (int)limited.Length));
+            var content = Parse(System.Text.Encoding.UTF8.GetString(limited.GetBuffer(), 0, (int)limited.Length));
+            return response.Headers.TryGetValues("Subscription-Userinfo", out var headers)
+                ? content with { Usage = SubscriptionUsage.Parse(headers) } : content;
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException)
         {
